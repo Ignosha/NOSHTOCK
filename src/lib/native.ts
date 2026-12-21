@@ -1,0 +1,107 @@
+/**
+ * Bridge to the native layer (src-tauri/src/lib.rs). Every call here fails
+ * loudly outside the desktop app: the desk never pretends to have a
+ * keychain, a ledger or a broker it cannot reach.
+ */
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+
+export const isDesktop = (): boolean =>
+  typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+function requireDesktop(what: string) {
+  if (!isDesktop()) throw new Error(`${what} needs the NOSHTOCK desktop app (run \`npm run tauri:dev\`).`);
+}
+
+export const secrets = {
+  async get(name: string): Promise<string | null> {
+    requireDesktop("The OS keychain");
+    return (await invoke<string | null>("secret_get", { name })) ?? null;
+  },
+  async set(name: string, value: string): Promise<void> {
+    requireDesktop("The OS keychain");
+    await invoke("secret_set", { name, value });
+  },
+  async remove(name: string): Promise<void> {
+    requireDesktop("The OS keychain");
+    await invoke("secret_delete", { name });
+  },
+};
+
+export interface LedgerRecord {
+  seq: number;
+  ts: number;
+  prev: string;
+  hash: string;
+  payload: string;
+}
+
+export interface VerifyReport {
+  ok: boolean;
+  records: number;
+  head: string;
+  broken_at: number | null;
+  reason: string | null;
+}
+
+export const nativeLedger = {
+  append(payload: unknown): Promise<LedgerRecord> {
+    requireDesktop("The decision ledger");
+    return invoke<LedgerRecord>("ledger_append", { payload: JSON.stringify(payload) });
+  },
+  read(limit?: number): Promise<LedgerRecord[]> {
+    requireDesktop("The decision ledger");
+    return invoke<LedgerRecord[]>("ledger_read", { limit: limit ?? null });
+  },
+  verify(): Promise<VerifyReport> {
+    requireDesktop("The decision ledger");
+    return invoke<VerifyReport>("ledger_verify");
+  },
+  exportRaw(): Promise<string> {
+    requireDesktop("The decision ledger");
+    return invoke<string>("ledger_export");
+  },
+};
+
+export interface OAuthCallback {
+  code: string | null;
+  state: string | null;
+  error: string | null;
+}
+
+export const OAUTH_REDIRECT = "http://127.0.0.1:47913/callback";
+
+/** Start the loopback listener; resolves once listening, with the pending callback inside. */
+export async function oauthListen(): Promise<{ callback: Promise<OAuthCallback> }> {
+  requireDesktop("Robinhood sign-in");
+  let resolve!: (cb: OAuthCallback) => void;
+  const result = new Promise<OAuthCallback>((r) => (resolve = r));
+  const unlisten = await listen<OAuthCallback>("oauth-callback", (e) => {
+    unlisten();
+    resolve(e.payload);
+  });
+  await invoke<string>("oauth_listen");
+  return { callback: result };
+}
+
+export function claudeCli(prompt: string, binary?: string): Promise<string> {
+  requireDesktop("The Claude Code engine");
+  return invoke<string>("claude_cli", { prompt, binary: binary ?? null });
+}
+
+export async function openExternal(url: string): Promise<void> {
+  if (isDesktop()) {
+    const { openUrl } = await import("@tauri-apps/plugin-opener");
+    await openUrl(url);
+  } else {
+    window.open(url, "_blank", "noopener");
+  }
+}
+
+export async function notify(title: string, body: string): Promise<void> {
+  if (!isDesktop()) return;
+  const n = await import("@tauri-apps/plugin-notification");
+  let granted = await n.isPermissionGranted();
+  if (!granted) granted = (await n.requestPermission()) === "granted";
+  if (granted) n.sendNotification({ title, body });
+}

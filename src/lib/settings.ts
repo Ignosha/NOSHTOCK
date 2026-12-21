@@ -1,0 +1,104 @@
+/** Desk settings and small persistent state (non-secret; secrets live in the OS keychain). */
+import { DEFAULT_POLICY, type Policy } from "./gate/policy";
+
+export type Autonomy = "observe" | "propose" | "autopilot";
+export type Venue = "paper" | "robinhood";
+export type Engine = "api" | "cli";
+
+export interface Settings {
+  engine: Engine;
+  model: string;
+  effort: "low" | "medium" | "high" | "xhigh";
+  cliPath: string;
+  secContact: string;
+  venue: Venue;
+  autonomy: Autonomy;
+  watchlist: string[];
+  cycleMinutes: number;
+  rhAccount: string;
+  rhRhsAccount: string;
+  theme: "dark" | "light";
+  maxResearchPerCycle: number;
+  universe: "market" | "watchlist";
+  minAdvDollars: number;
+  sweepEtfs: boolean;
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  engine: "api",
+  model: "claude-opus-5-5",
+  effort: "high",
+  cliPath: "",
+  secContact: "",
+  venue: "paper",
+  autonomy: "propose",
+  watchlist: ["AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "SPY", "QQQ"],
+  cycleMinutes: 30,
+  rhAccount: "",
+  rhRhsAccount: "",
+  theme: "dark",
+  maxResearchPerCycle: 3,
+  universe: "market",
+  minAdvDollars: 20_000_000,
+  sweepEtfs: true,
+};
+
+const K = {
+  settings: "noshtock.settings",
+  policy: "noshtock.policy",
+  kill: "noshtock.killSwitch",
+  day: "noshtock.day",
+  snapshots: "noshtock.equitySnapshots",
+};
+
+function read<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? { ...fallback, ...JSON.parse(raw) } : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export const store = {
+  settings: (): Settings => read(K.settings, DEFAULT_SETTINGS),
+  saveSettings(s: Settings) {
+    localStorage.setItem(K.settings, JSON.stringify(s));
+    window.dispatchEvent(new Event("noshtock:settings"));
+  },
+  policy: (): Policy => read(K.policy, DEFAULT_POLICY),
+  savePolicy(p: Policy): Policy {
+    const next = { ...p, version: store.policy().version + 1, updatedAt: Date.now() };
+    localStorage.setItem(K.policy, JSON.stringify(next));
+    window.dispatchEvent(new Event("noshtock:policy"));
+    return next;
+  },
+  killSwitch: (): boolean => localStorage.getItem(K.kill) === "1",
+  setKillSwitch(on: boolean) {
+    localStorage.setItem(K.kill, on ? "1" : "0");
+    window.dispatchEvent(new Event("noshtock:kill"));
+  },
+  /** Per-day counters: equity at the first reading of the day and trades sent. */
+  day(): { date: string; startEquity: number | null; trades: number } {
+    const today = new Date().toISOString().slice(0, 10);
+    const d = read(K.day, { date: today, startEquity: null as number | null, trades: 0 });
+    return d.date === today ? d : { date: today, startEquity: null, trades: 0 };
+  },
+  saveDay(d: { date: string; startEquity: number | null; trades: number }) {
+    localStorage.setItem(K.day, JSON.stringify(d));
+  },
+  snapshots(): { t: number; equity: number; venue: Venue }[] {
+    try {
+      return JSON.parse(localStorage.getItem(K.snapshots) ?? "[]");
+    } catch {
+      return [];
+    }
+  },
+  addSnapshot(equity: number, venue: Venue) {
+    const s = store.snapshots();
+    const last = s.at(-1);
+    if (last && Date.now() - last.t < 60_000 && last.venue === venue) return;
+    s.push({ t: Date.now(), equity, venue });
+    localStorage.setItem(K.snapshots, JSON.stringify(s.slice(-5000)));
+  },
+};

@@ -1,0 +1,425 @@
+/**
+ * Robinhood's agentic Trading MCP (https://agent.robinhood.com/mcp/trading),
+ * reached directly by the desk — not by the analyst. Claude never holds the
+ * order tools: it proposes, the gate decides, and this client executes only
+ * a GO (or a HOLD a person explicitly overrides in Propose mode).
+ *
+ * Sign-in is standard MCP OAuth (discovery, dynamic client registration,
+ * PKCE) with a loopback redirect. Tokens live in the OS keychain.
+ * Orders reach only the account Robinhood marks agentic_allowed.
+ */
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { UnauthorizedError, type OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
+import type { OAuthClientInformationMixed, OAuthClientMetadata, OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
+import { netFetch } from "../http";
+import { OAUTH_REDIRECT, oauthListen, openExternal, secrets, type OAuthCallback } from "../native";
+
+export const ROBINHOOD_MCP_URL = "https://agent.robinhood.com/mcp/trading";
+const S_CLIENT = "robinhood.mcp.client";
+const S_TOKENS = "robinhood.mcp.tokens";
+
+class DeskOAuthProvider implements OAuthClientProvider {
+  private verifier = "";
+  pendingCallback: Promise<OAuthCallback> | null = null;
+
+  get redirectUrl() {
+    return OAUTH_REDIRECT;
+  }
+  get clientMetadata(): OAuthClientMetadata {
+    return {
+      client_name: "NOSHTOCK Desk",
+      redirect_uris: [OAUTH_REDIRECT],
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+      token_endpoint_auth_method: "none",
+    };
+  }
+  async clientInformation(): Promise<OAuthClientInformationMixed | undefined> {
+    const raw = await secrets.get(S_CLIENT);
+    return raw ? JSON.parse(raw) : undefined;
+  }
+  async saveClientInformation(info: OAuthClientInformationMixed) {
+    await secrets.set(S_CLIENT, JSON.stringify(info));
+  }
+  async tokens(): Promise<OAuthTokens | undefined> {
+    const raw = await secrets.get(S_TOKENS);
+    return raw ? JSON.parse(raw) : undefined;
+  }
+  async saveTokens(tokens: OAuthTokens) {
+    await secrets.set(S_TOKENS, JSON.stringify(tokens));
+  }
+  async redirectToAuthorization(url: URL) {
+    // Listen first, then open the browser, so the redirect cannot arrive early.
+    this.pendingCallback = (await oauthListen()).callback;
+    await openExternal(url.toString());
+  }
+  saveCodeVerifier(v: string) {
+    this.verifier = v;
+  }
+  codeVerifier() {
+    return this.verifier;
+  }
+  async invalidateCredentials(scope: "all" | "client" | "tokens" | "verifier") {
+    if (scope === "all" || scope === "tokens") await secrets.remove(S_TOKENS);
+    if (scope === "all" || scope === "client") await secrets.remove(S_CLIENT);
+  }
+}
+
+export interface ToolInfo {
+  name: string;
+  description: string;
+}
+
+export type ConnState = "disconnected" | "connecting" | "awaiting-browser" | "connected" | "error";
+
+/** Pull the JSON payload out of an MCP tool result. */
+function payload(result: any): any {
+  if (result?.isError) {
+    const msg = (result.content ?? []).map((c: any) => c.text ?? "").join(" ").trim();
+    throw new Error(msg || "Robinhood tool returned an error");
+  }
+  if (result?.structuredContent) return result.structuredContent;
+  const text = (result?.content ?? []).filter((c: any) => c.type === "text").map((c: any) => c.text).join("");
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+}
+
+export class RobinhoodMcp {
+  private client: Client | null = null;
+  private provider = new DeskOAuthProvider();
+  state: ConnState = "disconnected";
+  error = "";
+  tools: ToolInfo[] = [];
+  private listeners = new Set<() => void>();
+
+  onChange(fn: () => void) {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+  private set(state: ConnState, error = "") {
+    this.state = state;
+    this.error = error;
+    this.listeners.forEach((f) => f());
+  }
+
+  private transport() {
+    return new StreamableHTTPClientTransport(new URL(ROBINHOOD_MCP_URL), {
+      authProvider: this.provider,
+      fetch: netFetch as any,
+    });
+  }
+
+  async hasSavedLogin(): Promise<boolean> {
+    try {
+      return !!(await this.provider.tokens());
+    } catch {
+      return false;
+    }
+  }
+
+  async connect(): Promise<void> {
+    this.set("connecting");
+    const client = new Client({ name: "noshtock-desk", version: "0.1.0" });
+    try {
+      await client.connect(this.transport());
+    } catch (e) {
+      if (!(e instanceof UnauthorizedError)) {
+        this.set("error", (e as Error).message);
+        throw e;
+      }
+      // First sign-in (or expired refresh): finish the browser flow.
+      this.set("awaiting-browser");
+      const pending = this.provider.pendingCallback;
+      if (!pending) {
+        this.set("error", "Sign-in did not start");
+        throw e;
+      }
+      const cb = await pending;
+      this.provider.pendingCallback = null;
+      if (!cb.code) {
+        this.set("error", cb.error ?? "Sign-in was not completed");
+        throw new Error(cb.error ?? "Sign-in was not completed");
+      }
+      const t = this.transport();
+      await t.finishAuth(cb.code);
+      await client.connect(this.transport());
+    }
+    this.client = client;
+    const list = await client.listTools();
+    this.tools = list.tools.map((t) => ({ name: t.name, description: t.description ?? "" }));
+    this.set("connected");
+  }
+
+  async disconnect(forget = false) {
+    await this.client?.close().catch(() => undefined);
+    this.client = null;
+    if (forget) await this.provider.invalidateCredentials("all");
+    this.set("disconnected");
+  }
+
+  private resolveTool(base: string): string {
+    // Official names are unprefixed; tolerate a robinhood_ prefix from proxies.
+    const hit = this.tools.find((t) => t.name === base) ?? this.tools.find((t) => t.name === `robinhood_${base}`);
+    if (!hit) throw new Error(`Robinhood MCP does not expose ${base}`);
+    return hit.name;
+  }
+
+  async call<T = any>(base: string, args: Record<string, unknown> = {}): Promise<T> {
+    if (!this.client) throw new Error("Robinhood is not connected");
+    const res = await this.client.callTool({ name: this.resolveTool(base), arguments: args });
+    return payload(res) as T;
+  }
+
+  has(base: string) {
+    return this.tools.some((t) => t.name === base || t.name === `robinhood_${base}`);
+  }
+
+  // ── typed reads ──
+  accounts() {
+    return this.call<any>("get_accounts");
+  }
+  portfolio(account: string) {
+    return this.call<any>("get_portfolio", { account_number: account });
+  }
+  positions(account: string) {
+    return this.call<any>("get_equity_positions", { account_number: account });
+  }
+  optionPositions(account: string) {
+    return this.call<any>("get_option_positions", { account_number: account, nonzero: true });
+  }
+  quotes(symbols: string[]) {
+    return this.call<any>("get_equity_quotes", { symbols });
+  }
+  priceBook(symbols: string[]) {
+    return this.call<any>("get_equity_price_book", { symbols: symbols.slice(0, 4) });
+  }
+  orders(account: string) {
+    return this.call<any>("get_equity_orders", { account_number: account });
+  }
+  optionInstruments(args: { chain_symbol: string; expiration_dates: string; strike_price: string; type: "call" | "put" }) {
+    return this.call<any>("get_option_instruments", { ...args, state: "active" });
+  }
+
+  // ── orders: review first, then place with an idempotency key ──
+  reviewEquity(args: EquityOrderArgs) {
+    return this.call<any>("review_equity_order", { ...args });
+  }
+  placeEquity(args: EquityOrderArgs & { ref_id: string }) {
+    return this.call<any>("place_equity_order", { ...args });
+  }
+  reviewOption(args: OptionOrderArgs) {
+    return this.call<any>("review_option_order", { ...args });
+  }
+  placeOption(args: OptionOrderArgs & { ref_id: string }) {
+    return this.call<any>("place_option_order", { ...args });
+  }
+  // ── crypto (keyed by the numeric rhs_account_number) ──
+  cryptoQuotes(symbols: string[], rhs?: string) {
+    return this.call<any>("get_crypto_quotes", { symbols, ...(rhs ? { rhs_account_number: rhs } : {}) });
+  }
+  cryptoPositions(rhs: string) {
+    return this.call<any>("get_crypto_positions", { rhs_account_number: rhs });
+  }
+  currencyPairs() {
+    return this.call<any>("get_currency_pairs", { limit: 700 });
+  }
+  previewCrypto(args: CryptoOrderArgs) {
+    return this.call<any>("preview_crypto_order", { ...args });
+  }
+  placeCrypto(args: CryptoOrderArgs & { ref_id: string }) {
+    return this.call<any>("place_crypto_order", { ...args });
+  }
+  cancelEquity(account: string, orderId: string) {
+    return this.call<any>("cancel_equity_order", { account_number: account, order_id: orderId });
+  }
+}
+
+export interface EquityOrderArgs {
+  account_number: string;
+  symbol: string;
+  side: "buy" | "sell";
+  type: "market" | "limit";
+  quantity?: string;
+  limit_price?: string;
+  time_in_force?: "gfd" | "gtc";
+  market_hours?: "regular_hours" | "extended_hours";
+}
+
+export interface CryptoOrderArgs {
+  rhs_account_number: string;
+  symbol: string;
+  side: "buy" | "sell";
+  type: "market" | "limit";
+  quantity?: string;
+  dollar_amount?: string;
+  limit_price?: string;
+  time_in_force?: "gtc";
+}
+
+export interface OptionOrderArgs {
+  account_number: string;
+  legs: { option_id: string; side: "buy" | "sell"; position_effect: "open" | "close"; ratio_quantity?: number }[];
+  type: "limit";
+  price: string;
+  quantity: string;
+  time_in_force?: "gfd" | "gtc";
+}
+
+export const robinhood = new RobinhoodMcp();
+
+// ── tolerant readers for Robinhood payloads (shapes are documented loosely) ──
+
+export function findNumber(obj: any, keys: string[]): number | null {
+  if (obj == null || typeof obj !== "object") return null;
+  for (const k of keys) {
+    const v = obj[k];
+    const n = typeof v === "string" ? Number(v) : v;
+    if (typeof n === "number" && Number.isFinite(n)) return n;
+  }
+  for (const v of Object.values(obj)) {
+    if (v && typeof v === "object") {
+      const n = findNumber(v, keys);
+      if (n != null) return n;
+    }
+  }
+  return null;
+}
+
+export function listOf(obj: any, keys: string[]): any[] {
+  if (Array.isArray(obj)) return obj;
+  for (const k of keys) if (Array.isArray(obj?.[k])) return obj[k];
+  return [];
+}
+
+/** Robinhood replies wrap their payload in `data`. */
+export const rhData = (reply: any) => (reply && typeof reply === "object" && "data" in reply ? reply.data : reply);
+
+/** Robinhood last price for one symbol from a get_equity_quotes reply. */
+export function rhQuotePrice(reply: any, symbol: string): number | null {
+  const rows = listOf(rhData(reply), ["results", "quotes"]).map((r: any) => r?.quote ?? r);
+  const row = rows.find((q: any) => String(q?.symbol ?? "").toUpperCase() === symbol.toUpperCase());
+  if (!row) return null;
+  const regular = Number(row.last_trade_price);
+  const extended = row.last_non_reg_trade_price != null ? Number(row.last_non_reg_trade_price) : NaN;
+  return Number.isFinite(regular) ? regular : Number.isFinite(extended) ? extended : null;
+}
+
+export function rhBook(reply: any, symbol: string): { bids: { price: number; size: number }[]; asks: { price: number; size: number }[] } | null {
+  const rows = listOf(rhData(reply), ["books"]);
+  const row = rows.find((b: any) => String(b?.symbol ?? "").toUpperCase() === symbol.toUpperCase());
+  if (!row) return null;
+  const side = (xs: any[]) =>
+    (xs ?? [])
+      .map((l: any) => ({ price: Number(l.price), size: Number(l.quantity) }))
+      .filter((l) => Number.isFinite(l.price) && Number.isFinite(l.size) && l.size > 0);
+  const bids = side(row.bids).sort((a, b) => b.price - a.price);
+  const asks = side(row.asks).sort((a, b) => a.price - b.price);
+  return bids.length && asks.length ? { bids, asks } : null;
+}
+
+/** review_*_order: `order_checks` is {} when clean, else {alert_type, …_alert_details}. */
+export function reviewAlerts(reply: any): string[] {
+  const d = rhData(reply);
+  const checks = d?.order_checks;
+  if (checks && typeof checks === "object" && Object.keys(checks).length) {
+    return [String(checks.alert_type ?? "ALERT") + ": " + JSON.stringify(checks).slice(0, 240)];
+  }
+  const alerts = listOf(d, ["alerts", "warnings"]);
+  return alerts.map((a: any) => (typeof a === "string" ? a : a.message ?? a.alert_type ?? JSON.stringify(a)));
+}
+
+export interface RhAccount {
+  account_number: string;
+  rhs_account_number: string;
+  type: string;
+  agentic_allowed: boolean;
+}
+
+export function rhAccounts(reply: any): RhAccount[] {
+  return listOf(rhData(reply), ["accounts"]).filter(Boolean).map((a: any) => ({
+    account_number: String(a.account_number),
+    rhs_account_number: String(a.rhs_account_number ?? ""),
+    type: String(a.type ?? ""),
+    agentic_allowed: a.agentic_allowed === true,
+  }));
+}
+
+export interface RhPosition {
+  symbol: string;
+  quantity: number;
+  avgCost: number | null;
+  sellable: number;
+}
+
+export function rhPositions(reply: any): RhPosition[] {
+  return listOf(rhData(reply), ["positions"]).filter(Boolean).map((p: any) => ({
+    symbol: String(p.symbol),
+    quantity: Number(p.quantity),
+    avgCost: p.average_buy_price != null ? Number(p.average_buy_price) : null,
+    sellable: Number(p.shares_available_for_sells ?? p.quantity),
+  })).filter((p) => Number.isFinite(p.quantity) && p.quantity !== 0);
+}
+
+export interface RhPortfolio {
+  total: number | null;
+  cash: number | null;
+  buyingPower: number | null;
+  pendingDeposits: number | null;
+  equityValue: number | null;
+  optionsValue: number | null;
+  cryptoValue: number | null;
+  futuresValue: number | null;
+}
+
+export function rhPortfolio(reply: any): RhPortfolio {
+  const d = rhData(reply) ?? {};
+  const n = (x: any) => (x == null ? null : Number.isFinite(Number(x)) ? Number(x) : null);
+  const bp = d.buying_power;
+  return {
+    total: n(d.total_value),
+    cash: n(d.cash),
+    buyingPower: n(bp && typeof bp === "object" ? bp.buying_power ?? bp.amount ?? bp.total : bp),
+    pendingDeposits: n(d.pending_deposits),
+    equityValue: n(d.equity_value),
+    optionsValue: n(d.options_value),
+    cryptoValue: n(d.crypto_value),
+    futuresValue: n(d.futures_value),
+  };
+}
+
+/** Crypto mark price for a pair from get_crypto_quotes. */
+export function rhCryptoPrice(reply: any, pair: string): number | null {
+  const rows = listOf(rhData(reply), ["results", "quotes"]).map((r: any) => r?.quote ?? r);
+  const want = pair.toUpperCase().replace("-", "");
+  const row = rows.find((q: any) => String(q?.symbol ?? "").toUpperCase().replace("-", "") === want) ?? (rows.length === 1 ? rows[0] : null);
+  if (!row) return null;
+  return findNumber(row, ["mark_price", "price", "last_trade_price"]);
+}
+
+export function rhCryptoPositions(reply: any): { symbol: string; quantity: number; avgCost: number | null }[] {
+  return listOf(rhData(reply), ["positions", "results", "holdings"])
+    .filter(Boolean)
+    .map((p: any) => {
+      const code = String(p.symbol ?? p.currency?.code ?? p.asset_code ?? "").toUpperCase().replace(/-?USD$/, "");
+      const qty = Number(p.quantity ?? p.quantity_available ?? 0);
+      const cost = p.average_cost ?? p.average_buy_price ?? (p.cost_bases?.[0] && Number(p.cost_bases[0].direct_cost_basis) / Number(p.cost_bases[0].direct_quantity));
+      return { symbol: `${code}-USD`, quantity: qty, avgCost: cost != null && Number.isFinite(Number(cost)) ? Number(cost) : null };
+    })
+    .filter((p) => p.quantity > 0 && p.symbol !== "-USD");
+}
+
+export function rhPairs(reply: any): string[] {
+  return listOf(rhData(reply), ["currency_pairs", "results", "pairs"])
+    .filter((p: any) => p && (p.tradability ?? "tradable") === "tradable")
+    .map((p: any) => String(p.symbol ?? `${p.asset_currency?.code}-USD`).toUpperCase());
+}
+
+/** Option instrument UUID from get_option_instruments. */
+export function rhOptionId(reply: any): string | null {
+  const rows = listOf(rhData(reply), ["instruments", "results", "option_instruments"]);
+  return rows[0]?.id ?? null;
+}

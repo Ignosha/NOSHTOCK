@@ -1,0 +1,333 @@
+/**
+ * The desk: one path for every order, whoever proposed it.
+ *
+ *   intent → read live inputs → gate (GO / HOLD / NO-GO) → ledger receipt
+ *          → execute (paper or Robinhood) → ledger fill record
+ *
+ * The analyst can only create intents. Only this module talks to a venue.
+ */
+import { decide, notionalOf, type Decision, type GateContext, type OrderIntent } from "./gate/gate";
+import { getChain, type OptionContract } from "./market/cboe";
+import { getDaily, getQuote, sessionOpen } from "./market/yahoo";
+import { nativeLedger, notify } from "./native";
+import { computeSignal, type Signal } from "./quant/signals";
+import { readLiquidity } from "./quant/liquidity";
+import { paper } from "./broker/paper";
+import {
+  rhBook,
+  rhCryptoPositions,
+  rhCryptoPrice,
+  type CryptoOrderArgs,
+  type RhPortfolio,
+  rhOptionId,
+  rhPortfolio,
+  rhPositions,
+  rhQuotePrice,
+  reviewAlerts,
+  robinhood,
+  type EquityOrderArgs,
+  type OptionOrderArgs,
+} from "./broker/robinhood";
+import { store } from "./settings";
+
+export interface AccountView {
+  venue: "paper" | "robinhood";
+  equity: number | null;
+  cash: number | null;
+  positions: { key: string; symbol: string; instrument: "equity" | "option" | "crypto"; quantity: number; avgCost: number | null; occ?: string }[];
+  readAt: number;
+  /** Live only: Robinhood's own breakdown (cash, pending deposits, buying power ...). */
+  detail?: RhPortfolio;
+}
+
+export async function readAccount(): Promise<AccountView> {
+  const s = store.settings();
+  if (s.venue === "robinhood") {
+    if (robinhood.state !== "connected") throw new Error("Robinhood is not connected (Settings → Robinhood).");
+    if (!s.rhAccount) throw new Error("Choose the agentic account in Settings → Robinhood.");
+    const [pf, pos, cpos] = await Promise.all([
+      robinhood.portfolio(s.rhAccount),
+      robinhood.positions(s.rhAccount),
+      s.rhRhsAccount ? robinhood.cryptoPositions(s.rhRhsAccount).catch(() => null) : Promise.resolve(null),
+    ]);
+    const p = rhPortfolio(pf);
+    return {
+      venue: "robinhood",
+      equity: p.total,
+      cash: p.cash,
+      positions: [
+        ...rhPositions(pos).map((x) => ({ key: x.symbol, symbol: x.symbol, instrument: "equity" as const, quantity: x.quantity, avgCost: x.avgCost })),
+        ...(cpos ? rhCryptoPositions(cpos).map((x) => ({ key: x.symbol, symbol: x.symbol, instrument: "crypto" as const, quantity: x.quantity, avgCost: x.avgCost })) : []),
+      ],
+      readAt: Date.now(),
+      detail: p,
+    };
+  }
+  const b = paper.book();
+  const marks = await Promise.all(
+    b.positions.map(async (p) => {
+      try {
+        if (p.instrument === "option" && p.occ) {
+          const ch = await getChain(p.symbol);
+          const c = ch.contracts.find((x) => x.occ === p.occ);
+          return c ? ((c.bid + c.ask) / 2) * 100 * p.quantity : null;
+        }
+        return (await getQuote(p.symbol)).price * p.quantity;
+      } catch {
+        return null;
+      }
+    }),
+  );
+  const unmarked = marks.some((m) => m == null);
+  const equity = unmarked ? null : b.cash + marks.reduce((a: number, m) => a + (m as number), 0);
+  return {
+    venue: "paper",
+    equity,
+    cash: b.cash,
+    positions: b.positions.map((p) => ({ key: paper.key(p), symbol: p.symbol, instrument: p.instrument, quantity: p.quantity, avgCost: p.avgCost, occ: p.occ })),
+    readAt: Date.now(),
+  };
+}
+
+export interface PreparedOrder {
+  decision: Decision;
+  signal: Signal | null;
+  contract: OptionContract | null;
+  optionId: string | null;
+}
+
+/** Read every live input the gate needs and judge the intent. Records the decision. */
+export async function prepare(intent: OrderIntent): Promise<PreparedOrder> {
+  const s = store.settings();
+  const policy = store.policy();
+  const account = await readAccount().catch(() => null);
+  const day = store.day();
+  if (account?.equity != null && day.startEquity == null) {
+    day.startEquity = account.equity;
+    store.saveDay(day);
+  }
+  if (account?.equity != null) store.addSnapshot(account.equity, account.venue);
+
+  const [quoteR, dailyR, benchR] = await Promise.allSettled([getQuote(intent.symbol), getDaily(intent.symbol, "2y"), getDaily("SPY", "2y")]);
+  const quote = quoteR.status === "fulfilled" ? quoteR.value : null;
+  const daily = dailyR.status === "fulfilled" ? dailyR.value : null;
+  const bench = benchR.status === "fulfilled" ? benchR.value.bars : undefined;
+  const signal = daily ? computeSignal(intent.symbol, daily.bars, bench) : null;
+
+  let brokerQuote: GateContext["brokerQuote"] = null;
+  let book: { bids: { price: number; size: number }[]; asks: { price: number; size: number }[]; source: string } | null = null;
+  let brokerReview: GateContext["brokerReview"] = null;
+  let contract: OptionContract | null = null;
+  let optionId: string | null = null;
+
+  if (intent.instrument === "option" && intent.option) {
+    try {
+      const ch = await getChain(intent.symbol);
+      contract = ch.contracts.find((c) => c.occ === intent.option!.occ) ?? null;
+    } catch {
+      contract = null;
+    }
+  }
+
+  if (robinhood.state === "connected") {
+    if (intent.instrument === "crypto") {
+      try {
+        const q = rhCryptoPrice(await robinhood.cryptoQuotes([intent.symbol], s.rhRhsAccount || undefined), intent.symbol);
+        if (q != null) brokerQuote = { price: q, source: "Robinhood Crypto" };
+      } catch {
+        /* stays null */
+      }
+    }
+    if (intent.instrument === "equity") {
+      try {
+        const q = rhQuotePrice(await robinhood.quotes([intent.symbol]), intent.symbol);
+        if (q != null) brokerQuote = { price: q, source: "Robinhood" };
+      } catch {
+        /* stays null → rule reports it */
+      }
+      try {
+        const b = rhBook(await robinhood.priceBook([intent.symbol]), intent.symbol);
+        if (b) book = { ...b, source: "Robinhood Level 2" };
+      } catch {
+        /* stays null */
+      }
+    }
+    if (intent.venue === "robinhood" && s.rhAccount) {
+      try {
+        if (intent.instrument === "crypto") {
+          if (!s.rhRhsAccount) throw new Error("No crypto (rhs) account number; reselect the agentic account in Settings");
+          const r = await robinhood.previewCrypto(cryptoArgs(intent, s.rhRhsAccount));
+          const alerts = reviewAlerts(r);
+          brokerReview = { alerts, ok: alerts.length === 0 };
+        } else if (intent.instrument === "equity") {
+          const r = await robinhood.reviewEquity(equityArgs(intent, s.rhAccount));
+          const alerts = reviewAlerts(r);
+          brokerReview = { alerts, ok: alerts.length === 0 };
+        } else if (intent.option) {
+          optionId = rhOptionId(
+            await robinhood.optionInstruments({
+              chain_symbol: intent.symbol,
+              expiration_dates: intent.option.expiration,
+              strike_price: intent.option.strike.toFixed(4),
+              type: intent.option.type,
+            }),
+          );
+          if (optionId) {
+            const r = await robinhood.reviewOption(optionArgs(intent, s.rhAccount, optionId));
+            const alerts = reviewAlerts(r);
+            brokerReview = { alerts, ok: alerts.length === 0 };
+          } else brokerReview = { alerts: ["Robinhood has no matching option instrument"], ok: false };
+        }
+      } catch (e) {
+        brokerReview = { alerts: [(e as Error).message], ok: false };
+      }
+    }
+  }
+
+  const held = account?.positions.find((p) => p.key === (intent.option?.occ ?? intent.symbol));
+  const symValue = quote && account ? account.positions.filter((p) => p.symbol === intent.symbol && p.instrument !== "option").reduce((a, p) => a + p.quantity * quote.price, 0) : 0;
+
+  const liquidity = daily
+    ? readLiquidity({
+        bars: daily.bars,
+        orderNotional: notionalOf(intent),
+        side: intent.side,
+        maxParticipation: policy.maxAdvParticipation,
+        slippageBudgetBps: policy.slippageBudgetBps,
+        book,
+      })
+    : null;
+
+  const ctx: GateContext = {
+    policy,
+    killSwitch: store.killSwitch(),
+    equity: account?.equity ?? null,
+    dayStartEquity: day.startEquity,
+    tradesToday: day.trades,
+    openPositions: account?.positions.length ?? 0,
+    heldQuantity: held?.quantity ?? 0,
+    currentPositionValue: symValue,
+    quote: quote ? { price: quote.price, asOf: quote.asOf, readAt: quote.readAt, source: quote.source } : null,
+    brokerQuote,
+    sessionOpen: quote ? sessionOpen(quote) : null,
+    signal,
+    liquidity,
+    contract,
+    brokerReview,
+  };
+  if (quote && intent.instrument !== "option" && intent.orderType === "market") intent.estPrice = quote.price;
+  if (contract && intent.instrument === "option" && intent.limitPrice == null) intent.limitPrice = Number(((contract.bid + contract.ask) / 2).toFixed(2));
+
+  const decision = await decide(intent, ctx);
+  await nativeLedger.append({ kind: "decision", decision });
+  return { decision, signal, contract, optionId };
+}
+
+function equityArgs(i: OrderIntent, account: string): EquityOrderArgs {
+  return {
+    account_number: account,
+    symbol: i.symbol,
+    side: i.side,
+    type: i.orderType,
+    quantity: String(i.quantity),
+    ...(i.orderType === "limit" && i.limitPrice != null ? { limit_price: i.limitPrice.toFixed(2) } : {}),
+    time_in_force: "gfd",
+    market_hours: "regular_hours",
+  };
+}
+
+function cryptoArgs(i: OrderIntent, rhs: string): CryptoOrderArgs {
+  return {
+    rhs_account_number: rhs,
+    symbol: i.symbol,
+    side: i.side,
+    type: i.orderType,
+    quantity: String(Number(i.quantity.toFixed(8))),
+    ...(i.orderType === "limit" && i.limitPrice != null ? { limit_price: String(i.limitPrice) } : {}),
+    time_in_force: "gtc",
+  };
+}
+
+function optionArgs(i: OrderIntent, account: string, optionId: string): OptionOrderArgs {
+  return {
+    account_number: account,
+    legs: [{ option_id: optionId, side: i.side, position_effect: i.option!.positionEffect, ratio_quantity: 1 }],
+    type: "limit",
+    price: (i.limitPrice ?? i.estPrice).toFixed(2),
+    quantity: String(Math.round(i.quantity)),
+    time_in_force: "gfd",
+  };
+}
+
+export interface ExecutionResult {
+  ok: boolean;
+  message: string;
+  brokerOrderId?: string;
+}
+
+/**
+ * Send a prepared order. A GO is sent; a HOLD only when a person overrides
+ * it explicitly (never by Autopilot); a NO-GO never.
+ */
+export async function execute(p: PreparedOrder, opts: { override: boolean; by: "person" | "autopilot"; stop?: number | null; target?: number | null }): Promise<ExecutionResult> {
+  const d = p.decision;
+  if (d.verdict === "NO-GO") return { ok: false, message: "NO-GO: the gate blocks this order." };
+  if (d.verdict === "HOLD" && !(opts.override && opts.by === "person")) return { ok: false, message: "HOLD: needs a person to override deliberately." };
+  if (store.killSwitch()) return { ok: false, message: "Kill switch engaged." };
+
+  const i = d.intent;
+  let result: ExecutionResult;
+  try {
+    if (i.venue === "paper") {
+      let price = i.instrument === "option" ? (i.limitPrice ?? i.estPrice) : (d.inputs.quote as any)?.price ?? i.estPrice;
+      if (i.instrument === "option" && p.contract) price = i.side === "buy" ? p.contract.ask : p.contract.bid;
+      if (i.orderType === "limit" && i.limitPrice != null) {
+        const marketable = i.side === "buy" ? price <= i.limitPrice : price >= i.limitPrice;
+        if (!marketable) return { ok: false, message: `Limit ${i.limitPrice} is not marketable at ${price}; the paper venue does not rest orders.` };
+      }
+      const f = paper.fill({
+        symbol: i.symbol,
+        instrument: i.instrument,
+        occ: i.option?.occ,
+        side: i.side,
+        quantity: i.quantity,
+        price,
+        receipt: d.receipt,
+        stop: opts.stop,
+        target: opts.target,
+      });
+      result = { ok: true, message: `Paper ${i.side} ${i.quantity} ${i.option?.occ ?? i.symbol} @ ${f.price.toFixed(2)}` };
+    } else {
+      const s = store.settings();
+      if (!s.rhAccount) throw new Error("No agentic account selected");
+      const ref_id = crypto.randomUUID();
+      const reply =
+        i.instrument === "equity"
+          ? await robinhood.placeEquity({ ...equityArgs(i, s.rhAccount), ref_id })
+          : i.instrument === "crypto"
+            ? await robinhood.placeCrypto({ ...cryptoArgs(i, s.rhRhsAccount), ref_id })
+            : await robinhood.placeOption({ ...optionArgs(i, s.rhAccount, p.optionId ?? ""), ref_id });
+      const order = reply?.data?.order ?? reply?.data ?? reply;
+      result = { ok: true, message: `Robinhood order ${order?.state ?? "sent"}: ${i.side} ${i.quantity} ${i.option?.occ ?? i.symbol}`, brokerOrderId: order?.id };
+    }
+  } catch (e) {
+    result = { ok: false, message: (e as Error).message };
+  }
+
+  await nativeLedger.append({
+    kind: "execution",
+    receipt: d.receipt,
+    verdict: d.verdict,
+    override: d.verdict === "HOLD" && opts.override,
+    by: opts.by,
+    venue: i.venue,
+    result,
+  });
+  if (result.ok) {
+    const day = store.day();
+    day.trades += 1;
+    store.saveDay(day);
+    notify("NOSHTOCK", result.message).catch(() => undefined);
+  }
+  return result;
+}

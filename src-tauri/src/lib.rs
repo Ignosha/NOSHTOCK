@@ -1,0 +1,362 @@
+//! NOSHTOCK native layer.
+//!
+//! The desk's analysis, the trade gate and the broker client run in the
+//! webview. This layer keeps the things a webview should not own:
+//!
+//! - **Secrets** in the OS credential store (Anthropic key, Robinhood OAuth
+//!   tokens). Nothing secret is written to disk in the clear.
+//! - **The decision ledger**: an append-only, SHA-256 hash-chained JSONL file.
+//!   The chain is computed here, not in the page, so a page bug cannot
+//!   rewrite history. `ledger_verify` recomputes every link.
+//! - **The OAuth loopback** for Robinhood's MCP sign-in (a one-shot listener
+//!   on 127.0.0.1 that hands the authorization code back to the page).
+//! - **The Claude Code CLI runner**, for people who would rather research
+//!   with their existing Claude login than with an API key.
+
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::fs::{self, OpenOptions};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+const KEYRING_SERVICE: &str = "app.noshtock.desk";
+/// Fixed so the redirect URI registered with Robinhood's authorization
+/// server stays valid between launches.
+pub const OAUTH_PORT: u16 = 47913;
+const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
+struct LedgerLock(Mutex<()>);
+
+// ───────────────────────────── secrets ─────────────────────────────
+
+fn entry(name: &str) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYRING_SERVICE, name).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn secret_set(name: String, value: String) -> Result<(), String> {
+    entry(&name)?.set_password(&value).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn secret_get(name: String) -> Result<Option<String>, String> {
+    match entry(&name)?.get_password() {
+        Ok(v) => Ok(Some(v)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+#[tauri::command]
+fn secret_delete(name: String) -> Result<(), String> {
+    match entry(&name)?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+// ───────────────────────────── ledger ─────────────────────────────
+
+#[derive(Serialize, serde::Deserialize, Clone)]
+struct LedgerRecord {
+    seq: u64,
+    ts: u64,
+    prev: String,
+    hash: String,
+    /// The entry exactly as the page sent it. Hashed as bytes, so the
+    /// receipt does not depend on JSON key ordering.
+    payload: String,
+}
+
+#[derive(Serialize)]
+struct VerifyReport {
+    ok: bool,
+    records: u64,
+    head: String,
+    broken_at: Option<u64>,
+    reason: Option<String>,
+}
+
+fn ledger_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir.join("ledger.jsonl"))
+}
+
+fn link_hash(seq: u64, ts: u64, prev: &str, payload: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(format!("{seq}|{ts}|{prev}|").as_bytes());
+    h.update(payload.as_bytes());
+    hex::encode(h.finalize())
+}
+
+fn read_records(path: &PathBuf) -> Result<Vec<LedgerRecord>, String> {
+    if !path.exists() {
+        return Ok(vec![]);
+    }
+    let f = fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut out = vec![];
+    for (i, line) in BufReader::new(f).lines().enumerate() {
+        let line = line.map_err(|e| e.to_string())?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let rec: LedgerRecord = serde_json::from_str(&line)
+            .map_err(|e| format!("ledger line {} unreadable: {e}", i + 1))?;
+        out.push(rec);
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+fn ledger_append(
+    app: AppHandle,
+    lock: State<'_, LedgerLock>,
+    payload: String,
+) -> Result<LedgerRecord, String> {
+    serde_json::from_str::<serde_json::Value>(&payload)
+        .map_err(|e| format!("payload is not JSON: {e}"))?;
+    let _guard = lock.0.lock().map_err(|e| e.to_string())?;
+    let path = ledger_path(&app)?;
+    let records = read_records(&path)?;
+    let (seq, prev) = match records.last() {
+        Some(r) => (r.seq + 1, r.hash.clone()),
+        None => (0, GENESIS.to_string()),
+    };
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_millis() as u64;
+    let hash = link_hash(seq, ts, &prev, &payload);
+    let rec = LedgerRecord { seq, ts, prev, hash, payload };
+    let mut f = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| e.to_string())?;
+    writeln!(f, "{}", serde_json::to_string(&rec).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    f.sync_all().map_err(|e| e.to_string())?;
+    Ok(rec)
+}
+
+#[tauri::command]
+fn ledger_read(app: AppHandle, limit: Option<usize>) -> Result<Vec<LedgerRecord>, String> {
+    let mut records = read_records(&ledger_path(&app)?)?;
+    if let Some(n) = limit {
+        let start = records.len().saturating_sub(n);
+        records = records.split_off(start);
+    }
+    Ok(records)
+}
+
+#[tauri::command]
+fn ledger_verify(app: AppHandle) -> Result<VerifyReport, String> {
+    let records = read_records(&ledger_path(&app)?)?;
+    let mut prev = GENESIS.to_string();
+    for (i, r) in records.iter().enumerate() {
+        let fail = |reason: &str| VerifyReport {
+            ok: false,
+            records: records.len() as u64,
+            head: prev.clone(),
+            broken_at: Some(r.seq),
+            reason: Some(reason.to_string()),
+        };
+        if r.seq != i as u64 {
+            return Ok(fail("sequence gap"));
+        }
+        if r.prev != prev {
+            return Ok(fail("previous-hash link does not match"));
+        }
+        if link_hash(r.seq, r.ts, &r.prev, &r.payload) != r.hash {
+            return Ok(fail("record content does not match its hash"));
+        }
+        prev = r.hash.clone();
+    }
+    Ok(VerifyReport { ok: true, records: records.len() as u64, head: prev, broken_at: None, reason: None })
+}
+
+#[tauri::command]
+fn ledger_export(app: AppHandle) -> Result<String, String> {
+    let path = ledger_path(&app)?;
+    if !path.exists() {
+        return Ok(String::new());
+    }
+    fs::read_to_string(path).map_err(|e| e.to_string())
+}
+
+// ───────────────────────────── OAuth loopback ─────────────────────────────
+
+#[derive(Serialize, Clone)]
+struct OAuthCallback {
+    code: Option<String>,
+    state: Option<String>,
+    error: Option<String>,
+}
+
+fn query_param(query: &str, key: &str) -> Option<String> {
+    query.split('&').find_map(|pair| {
+        let mut it = pair.splitn(2, '=');
+        let k = it.next()?;
+        let v = it.next().unwrap_or("");
+        (k == key).then(|| percent_decode(v))
+    })
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+                match u8::from_str_radix(hex, 16) {
+                    Ok(b) => {
+                        out.push(b);
+                        i += 2;
+                    }
+                    Err(_) => out.push(b'%'),
+                }
+            }
+            b => out.push(b),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Listen once on the fixed loopback port; emit `oauth-callback` with the
+/// code (or error) and close. Times out after five minutes.
+#[tauri::command]
+fn oauth_listen(app: AppHandle) -> Result<String, String> {
+    let listener = TcpListener::bind(("127.0.0.1", OAUTH_PORT))
+        .map_err(|e| format!("port {OAUTH_PORT} is busy ({e}); close the other sign-in and retry"))?;
+    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    std::thread::spawn(move || {
+        let deadline = SystemTime::now() + Duration::from_secs(300);
+        loop {
+            if SystemTime::now() > deadline {
+                let _ = app.emit("oauth-callback", OAuthCallback { code: None, state: None, error: Some("timed out".into()) });
+                return;
+            }
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                    let mut buf = [0u8; 8192];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("/");
+                    if !path.starts_with("/callback") {
+                        let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+                        continue;
+                    }
+                    let query = path.splitn(2, '?').nth(1).unwrap_or("");
+                    let cb = OAuthCallback {
+                        code: query_param(query, "code"),
+                        state: query_param(query, "state"),
+                        error: query_param(query, "error"),
+                    };
+                    let body = "<!doctype html><meta charset=utf-8><title>NOSHTOCK</title>\
+                        <body style=\"font:16px system-ui;background:#10100F;color:#E9E6DC;display:grid;place-items:center;height:100vh;margin:0\">\
+                        <p>Robinhood sign-in received. You can close this tab and return to NOSHTOCK.</p>";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = app.emit("oauth-callback", cb);
+                    return;
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(150));
+                }
+                Err(e) => {
+                    let _ = app.emit("oauth-callback", OAuthCallback { code: None, state: None, error: Some(e.to_string()) });
+                    return;
+                }
+            }
+        }
+    });
+    Ok(format!("http://127.0.0.1:{OAUTH_PORT}/callback"))
+}
+
+// ───────────────────────────── Claude Code CLI ─────────────────────────────
+
+/// Run `claude -p` headless with web research tools only. The CLI is given
+/// no broker tools: the analyst proposes, the gate decides, the desk executes.
+#[tauri::command]
+async fn claude_cli(prompt: String, binary: Option<String>) -> Result<String, String> {
+    let bin = binary.filter(|b| !b.trim().is_empty()).unwrap_or_else(|| "claude".to_string());
+    tauri::async_runtime::spawn_blocking(move || {
+        let out = std::process::Command::new(&bin)
+            .arg("-p")
+            .arg(&prompt)
+            .arg("--output-format")
+            .arg("json")
+            .arg("--allowedTools")
+            .arg("WebSearch,WebFetch")
+            .arg("--disallowedTools")
+            .arg("Bash,Edit,Write,NotebookEdit")
+            .output()
+            .map_err(|e| format!("could not start `{bin}`: {e}. Install Claude Code or set its path in Settings."))?;
+        if !out.status.success() {
+            return Err(format!(
+                "claude exited with {}: {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).chars().take(800).collect::<String>()
+            ));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_http::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
+        .manage(LedgerLock(Mutex::new(())))
+        .invoke_handler(tauri::generate_handler![
+            secret_set,
+            secret_get,
+            secret_delete,
+            ledger_append,
+            ledger_read,
+            ledger_verify,
+            ledger_export,
+            oauth_listen,
+            claude_cli
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running NOSHTOCK");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chain_links_change_when_payload_changes() {
+        let a = link_hash(0, 1, GENESIS, "{\"a\":1}");
+        let b = link_hash(0, 1, GENESIS, "{\"a\":2}");
+        assert_ne!(a, b);
+        assert_eq!(a.len(), 64);
+    }
+
+    #[test]
+    fn decodes_query() {
+        assert_eq!(query_param("code=ab%2Fc&state=x", "code").as_deref(), Some("ab/c"));
+        assert_eq!(query_param("code=ab%2Fc&state=x", "state").as_deref(), Some("x"));
+        assert_eq!(query_param("error=access_denied", "code"), None);
+    }
+}

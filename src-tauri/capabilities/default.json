@@ -1,0 +1,32 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Main desk window. Network reach is limited to the free market-data sources, Anthropic and Robinhood.",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-close",
+    "opener:default",
+    "opener:allow-open-url",
+    "notification:default",
+    {
+      "identifier": "http:default",
+      "allow": [
+        { "url": "https://query1.finance.yahoo.com/*" },
+        { "url": "https://query2.finance.yahoo.com/*" },
+        { "url": "https://cdn.cboe.com/*" },
+        { "url": "https://www.nasdaqtrader.com/*" },
+        { "url": "https://api.coingecko.com/*" },
+        { "url": "https://data.sec.gov/*" },
+        { "url": "https://www.sec.gov/*" },
+        { "url": "https://api.anthropic.com/*" },
+        { "url": "https://agent.robinhood.com/*" },
+        { "url": "https://*.robinhood.com/*" },
+        { "url": "https://robinhood.com/*" }
+      ]
+    }
+  ]
+}
