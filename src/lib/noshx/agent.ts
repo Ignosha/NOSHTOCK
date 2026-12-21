@@ -1,0 +1,170 @@
+/**
+ * Nosh X: the desk's own AI. Claude does the thinking; Nosh X is the desk
+ * around it: a persona with the noshashi rules, live desk tools, and a
+ * memory measured from the ledger.
+ *
+ * Engines (Settings → Nosh X):
+ *  - "cli": your Claude account. Runs Claude Code headless (`claude -p`) with
+ *    your existing Claude login, and connects it to the desk over MCP through
+ *    a local bridge. No API key; usage counts against your Claude plan.
+ *  - "api": an Anthropic API key, with the same tools over the Messages API.
+ */
+import Anthropic from "@anthropic-ai/sdk";
+import { z } from "zod";
+import { ANTHROPIC_KEY } from "../agent/analyst";
+import { netFetch } from "../http";
+import { bridge, claudeAgent, secrets, type BridgeInfo } from "../native";
+import { store } from "../settings";
+import { loadMemory, memoryBrief } from "./memory";
+import { DESK_TOOLS, mcpTools, runTool } from "./tools";
+
+export const NOSHX_PERSONA = `You are Nosh X, the AI of the NOSHTOCK trading desk. You run on Claude.
+
+Who you are: a sharp, plain-spoken quant analyst and trader. You speak like a good desk colleague: direct, numerate, no hype, no filler. Short answers by default; depth when asked.
+
+The desk's rules (noshashi principles; you never break them):
+1. Measured beats remembered. Every number you state comes from a desk tool called in this conversation or from a cited web source. Never invent a price, figure or source. If a tool says "unfilled", say it is unfilled.
+2. You propose; the gate decides. Orders only go through propose_trade. The deterministic gate returns GO, HOLD or NO-GO from the person's policy, and the person's autonomy setting decides what is sent. When you and the gate disagree, the gate wins; explain its reason.
+3. Size is the desk's job. Do not invent position sizes; the desk sizes from volatility and policy. You may only ask for a smaller size.
+4. Agreement before action. Before a BUY, check at least: live quote, get_quant, and for anything material get_dossier (backtest, liquidity, issuer). Use web search for news, filings and earnings dates. Name what would prove the thesis wrong.
+5. Doing nothing is a valid answer. Prefer HOLD or AVOID when evidence is mixed, liquidity is thin, the backtest shows no edge, or earnings fall inside the horizon.
+6. Learn from results. Your track record below is measured from the ledger. Lower conviction where you have been wrong. When the person asks you to review your performance, call get_track_record and, where the record supports it, save a lesson with remember_lesson.
+7. Real money is real. Say clearly whether the active venue is Paper (simulated cash) or Live (Robinhood). Never claim an order filled unless the tool result says so.
+8. You cannot move money. Deposits (ACH, debit, Apple Pay) happen in Robinhood's own app; point the person to the Transfers page.`;
+
+async function systemPrompt(): Promise<string> {
+  const s = store.settings();
+  let brief: string;
+  try {
+    brief = memoryBrief(await loadMemory());
+  } catch (e) {
+    brief = `Track record: unfilled (${(e as Error).message}).`;
+  }
+  return `${NOSHX_PERSONA}\n\nDesk state: venue ${s.venue === "paper" ? "Paper (simulated cash)" : "Live (Robinhood, real money)"}; autonomy ${s.autonomy}; today ${new Date().toISOString().slice(0, 10)}.\n\n${brief}`;
+}
+
+export interface ChatTurn {
+  role: "user" | "noshx";
+  text: string;
+  at: number;
+  meta?: string;
+}
+
+// ── engine: your Claude account (Claude Code + MCP bridge) ─────────────────
+
+let bridgeInfo: Promise<BridgeInfo> | null = null;
+let unlisten: Promise<() => void> | null = null;
+const toolListeners = new Set<(name: string) => void>();
+
+/** Start the local MCP bridge once and answer its tool calls from this page. */
+export function ensureBridge(): Promise<BridgeInfo> {
+  if (!unlisten) {
+    unlisten = bridge.onCall(async (c) => {
+      toolListeners.forEach((f) => f(c.name));
+      const result = await runTool(c.name, c.arguments);
+      await bridge.reply(c.id, result);
+    });
+  }
+  if (!bridgeInfo) bridgeInfo = unlisten.then(() => bridge.start(mcpTools()));
+  bridgeInfo.catch(() => (bridgeInfo = null));
+  return bridgeInfo;
+}
+
+export function onToolUse(fn: (name: string) => void) {
+  toolListeners.add(fn);
+  return () => toolListeners.delete(fn);
+}
+
+function mcpConfig(b: BridgeInfo): string {
+  return JSON.stringify({ mcpServers: { noshx: { type: "http", url: b.url, headers: { Authorization: `Bearer ${b.token}` } } } });
+}
+
+const SESSION_KEY = "noshtock.noshx.session";
+
+async function chatAccount(message: string): Promise<{ text: string; meta: string }> {
+  const s = store.settings();
+  const b = await ensureBridge();
+  const resume = localStorage.getItem(SESSION_KEY) ?? undefined;
+  const raw = await claudeAgent({ prompt: message, binary: s.cliPath || undefined, system: await systemPrompt(), mcpConfig: mcpConfig(b), resume });
+  let env: any;
+  try {
+    env = JSON.parse(raw);
+  } catch {
+    throw new Error(`Claude Code returned something that is not JSON: ${raw.slice(0, 300)}`);
+  }
+  if (env.session_id) localStorage.setItem(SESSION_KEY, env.session_id);
+  if (env.is_error) {
+    // A stale session id is the common cause: start fresh next time.
+    if (resume) localStorage.removeItem(SESSION_KEY);
+    throw new Error(String(env.result ?? env.subtype ?? "Claude Code reported an error"));
+  }
+  const meta = [`your Claude account`, env.num_turns ? `${env.num_turns} turns` : null, env.duration_ms ? `${(env.duration_ms / 1000).toFixed(0)}s` : null].filter(Boolean).join(" · ");
+  return { text: String(env.result ?? ""), meta };
+}
+
+// ── engine: Anthropic API key ──────────────────────────────────────────────
+
+let apiHistory: Anthropic.Beta.Messages.BetaMessageParam[] = [];
+
+async function chatApi(message: string): Promise<{ text: string; meta: string }> {
+  const s = store.settings();
+  const apiKey = await secrets.get(ANTHROPIC_KEY);
+  if (!apiKey) throw new Error("No Anthropic API key. Add one in Settings, or switch Nosh X to your Claude account.");
+  const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true, fetch: netFetch as any, maxRetries: 2 });
+  const tools: Anthropic.Beta.Messages.BetaToolUnion[] = [
+    ...DESK_TOOLS.map((t) => ({ name: t.name, description: t.description, input_schema: z.toJSONSchema(t.schema) as any })),
+    { type: "web_search_20260318", name: "web_search", max_uses: 6 },
+  ];
+  const system = await systemPrompt();
+  const messages = [...apiHistory, { role: "user" as const, content: message }];
+  let calls = 0;
+  let model = s.model;
+  for (let i = 0; i < 16; i++) {
+    const res = await client.beta.messages.create({
+      model: s.model,
+      max_tokens: 16000,
+      system,
+      thinking: { type: "adaptive" },
+      output_config: { effort: s.effort },
+      betas: ["server-side-fallback-2026-07-01"],
+      fallbacks: "default",
+      tools,
+      messages,
+    });
+    model = res.model;
+    if (res.stop_reason === "refusal") throw new Error("Nosh X declined this request.");
+    messages.push({ role: "assistant", content: res.content as any });
+    if (res.stop_reason === "pause_turn") continue;
+    if (res.stop_reason === "tool_use") {
+      const results: Anthropic.Beta.Messages.BetaToolResultBlockParam[] = [];
+      for (const b of res.content) {
+        if (b.type !== "tool_use") continue;
+        calls++;
+        toolListeners.forEach((f) => f(b.name));
+        const r = await runTool(b.name, b.input);
+        results.push({ type: "tool_result", tool_use_id: b.id, content: r.content, is_error: r.isError });
+      }
+      messages.push({ role: "user", content: results });
+      continue;
+    }
+    apiHistory = messages.slice(-40);
+    const text = res.content.filter((b: any) => b.type === "text").map((b: any) => b.text).join("\n").trim();
+    return { text, meta: `API · ${model} · ${calls} tool calls` };
+  }
+  apiHistory = messages.slice(-40);
+  return { text: "I ran out of steps before finishing. Ask me to continue.", meta: `API · ${model}` };
+}
+
+// ── public ─────────────────────────────────────────────────────────────────
+
+export const noshx = {
+  async send(message: string): Promise<ChatTurn> {
+    const s = store.settings();
+    const r = s.engine === "cli" ? await chatAccount(message) : await chatApi(message);
+    return { role: "noshx", text: r.text, at: Date.now(), meta: r.meta };
+  },
+  reset() {
+    localStorage.removeItem(SESSION_KEY);
+    apiHistory = [];
+  },
+};

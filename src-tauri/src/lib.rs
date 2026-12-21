@@ -23,6 +23,8 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, State};
 
+pub mod bridge;
+
 const KEYRING_SERVICE: &str = "app.noshtock.desk";
 /// Fixed so the redirect URI registered with Robinhood's authorization
 /// server stays valid between launches.
@@ -319,6 +321,67 @@ async fn claude_cli(prompt: String, binary: Option<String>) -> Result<String, St
     .map_err(|e| e.to_string())?
 }
 
+/// Nosh X on the person's own Claude account: one headless Claude Code turn
+/// with the desk's tools attached over MCP. Only the desk tools and web
+/// research are allowed; shell and file tools are refused.
+#[derive(serde::Deserialize)]
+struct AgentRun {
+    prompt: String,
+    binary: Option<String>,
+    system: String,
+    mcp_config: String,
+    resume: Option<String>,
+    model: Option<String>,
+}
+
+#[tauri::command]
+async fn claude_agent(run: AgentRun) -> Result<String, String> {
+    let bin = run.binary.clone().filter(|b| !b.trim().is_empty()).unwrap_or_else(|| "claude".to_string());
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cmd = std::process::Command::new(&bin);
+        cmd.arg("-p")
+            .arg("--output-format")
+            .arg("json")
+            .arg("--append-system-prompt")
+            .arg(&run.system)
+            .arg("--mcp-config")
+            .arg(&run.mcp_config)
+            .arg("--strict-mcp-config")
+            .arg("--allowedTools")
+            .arg("mcp__noshx,WebSearch,WebFetch")
+            .arg("--disallowedTools")
+            .arg("Bash,Edit,Write,NotebookEdit,Task,Agent");
+        if let Some(r) = run.resume.as_ref().filter(|r| !r.is_empty()) {
+            cmd.arg("--resume").arg(r);
+        }
+        if let Some(m) = run.model.as_ref().filter(|m| !m.is_empty()) {
+            cmd.arg("--model").arg(m);
+        }
+        cmd.stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("could not start `{bin}`: {e}. Install Claude Code and sign in with `claude` once, or set its path in Settings."))?;
+        // The prompt goes over stdin so long messages are not limited by argv.
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(run.prompt.as_bytes()).map_err(|e| e.to_string())?;
+        }
+        let out = child.wait_with_output().map_err(|e| e.to_string())?;
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        if !out.status.success() && stdout.trim().is_empty() {
+            return Err(format!(
+                "claude exited with {}: {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).chars().take(800).collect::<String>()
+            ));
+        }
+        Ok(stdout)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -326,6 +389,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .manage(LedgerLock(Mutex::new(())))
+        .manage(bridge::Bridge::default())
         .invoke_handler(tauri::generate_handler![
             secret_set,
             secret_get,
@@ -335,7 +399,10 @@ pub fn run() {
             ledger_verify,
             ledger_export,
             oauth_listen,
-            claude_cli
+            claude_cli,
+            claude_agent,
+            bridge::bridge_start,
+            bridge::bridge_reply
         ])
         .run(tauri::generate_context!())
         .expect("error while running NOSHTOCK");

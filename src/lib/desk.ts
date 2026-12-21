@@ -263,6 +263,8 @@ export interface ExecutionResult {
   ok: boolean;
   message: string;
   brokerOrderId?: string;
+  /** Paper: the fill price. Live: the price the order was sent at (Robinhood confirms the fill). */
+  price?: number;
 }
 
 /**
@@ -296,7 +298,7 @@ export async function execute(p: PreparedOrder, opts: { override: boolean; by: "
         stop: opts.stop,
         target: opts.target,
       });
-      result = { ok: true, message: `Paper ${i.side} ${i.quantity} ${i.option?.occ ?? i.symbol} @ ${f.price.toFixed(2)}` };
+      result = { ok: true, message: `Paper ${i.side} ${i.quantity} ${i.option?.occ ?? i.symbol} @ ${f.price.toFixed(2)}`, price: f.price };
     } else {
       const s = store.settings();
       if (!s.rhAccount) throw new Error("No agentic account selected");
@@ -308,7 +310,7 @@ export async function execute(p: PreparedOrder, opts: { override: boolean; by: "
             ? await robinhood.placeCrypto({ ...cryptoArgs(i, s.rhRhsAccount), ref_id })
             : await robinhood.placeOption({ ...optionArgs(i, s.rhAccount, p.optionId ?? ""), ref_id });
       const order = reply?.data?.order ?? reply?.data ?? reply;
-      result = { ok: true, message: `Robinhood order ${order?.state ?? "sent"}: ${i.side} ${i.quantity} ${i.option?.occ ?? i.symbol}`, brokerOrderId: order?.id };
+      result = { ok: true, message: `Robinhood order ${order?.state ?? "sent"}: ${i.side} ${i.quantity} ${i.option?.occ ?? i.symbol}`, brokerOrderId: order?.id, price: (d.inputs.quote as any)?.price ?? i.estPrice };
     }
   } catch (e) {
     result = { ok: false, message: (e as Error).message };

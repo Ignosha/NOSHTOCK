@@ -165,8 +165,11 @@ function EnginePanel({ s, save }: { s: S; save: (x: Partial<S>) => void }) {
     if (isDesktop()) secrets.get(ANTHROPIC_KEY).then((k) => setHasKey(!!k), () => setHasKey(false));
   }, []);
   return (
-    <Section title="Analyst engine">
-      <Seg value={s.engine} options={["api", "cli"] as const} onChange={(v) => save({ engine: v })} />
+    <Section title="Nosh X engine">
+      <div className="row">
+        <button className={`btn ${s.engine === "cli" ? "primary" : "ghost"}`} onClick={() => save({ engine: "cli" })}>Your Claude account</button>
+        <button className={`btn ${s.engine === "api" ? "primary" : "ghost"}`} onClick={() => save({ engine: "api" })}>Anthropic API key</button>
+      </div>
       {s.engine === "api" ? (
         <div className="stack" style={{ marginTop: 12 }}>
           <p className="muted" style={{ margin: 0 }}>Anthropic API with server-side web search. Billed per token by Anthropic; the key is stored in your OS keychain, never on disk.</p>
@@ -190,7 +193,14 @@ function EnginePanel({ s, save }: { s: S; save: (x: Partial<S>) => void }) {
         </div>
       ) : (
         <div className="stack" style={{ marginTop: 12 }}>
-          <p className="muted" style={{ margin: 0 }}>Runs your installed Claude Code CLI headless (<span className="mono">claude -p</span>) with only web search and fetch allowed, using your existing Claude login — no separate API key.</p>
+          <p className="muted" style={{ margin: 0 }}>
+            Nosh X runs on your own Claude subscription through Claude Code, with no API key. The desk starts a private MCP server on this computer (127.0.0.1, a new secret token each launch) and connects Claude Code to it, so Nosh X can read live quotes, quant scores, your account and the ledger, and propose trades through the gate. Shell and file tools are blocked; only the desk tools and web research are allowed. Usage counts against your Claude plan's limits.
+          </p>
+          <ol className="faint" style={{ margin: 0, paddingLeft: 18, fontSize: 13 }}>
+            <li>Install Claude Code from claude.com/claude-code.</li>
+            <li>Run <span className="mono">claude</span> once in a terminal and sign in with your Claude account.</li>
+            <li>Leave the path below empty if <span className="mono">claude</span> is on your PATH.</li>
+          </ol>
           <label className="row"><span className="label" style={{ width: 120 }}>CLI path</span><input className="input" placeholder="claude (on PATH)" value={s.cliPath} onChange={(e) => save({ cliPath: e.target.value })} /></label>
         </div>
       )}

@@ -25,7 +25,7 @@ export interface Settings {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  engine: "api",
+  engine: "cli",
   model: "claude-opus-5-5",
   effort: "high",
   cliPath: "",

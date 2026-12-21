@@ -29,8 +29,8 @@ export default function Analyst({ go }: { go: Nav }) {
   return (
     <div className="stack" style={{ gap: 28 }}>
       <div>
-        <h1 className="page-title">Analyst</h1>
-        <p className="page-sub">Claude researches the strongest names the quant model finds across the whole market, proposes trades with a thesis and sources, and the gate decides. The analyst never holds the order tools.</p>
+        <h1 className="page-title">Nosh X · Autopilot</h1>
+        <p className="page-sub">Nosh X researches the strongest names the quant model finds across the whole market, proposes trades with a thesis and sources, and the gate decides. It learns from its measured track record each cycle, and never holds the order tools.</p>
       </div>
 
       <div className="grid cols-2">

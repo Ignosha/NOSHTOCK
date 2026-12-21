@@ -105,3 +105,33 @@ export async function notify(title: string, body: string): Promise<void> {
   if (!granted) granted = (await n.requestPermission()) === "granted";
   if (granted) n.sendNotification({ title, body });
 }
+
+/** Nosh X desk bridge (local MCP server that relays tool calls to this page). */
+export interface BridgeInfo {
+  url: string;
+  token: string;
+}
+export interface BridgeCall {
+  id: number;
+  name: string;
+  arguments: Record<string, unknown>;
+}
+export const bridge = {
+  start(tools: unknown[]): Promise<BridgeInfo> {
+    requireDesktop("Nosh X on your Claude account");
+    return invoke<BridgeInfo>("bridge_start", { tools });
+  },
+  reply(id: number, result: unknown): Promise<void> {
+    return invoke("bridge_reply", { id, result });
+  },
+  onCall(fn: (c: BridgeCall) => void): Promise<() => void> {
+    return listen<BridgeCall>("bridge-call", (e) => fn(e.payload));
+  },
+};
+
+export function claudeAgent(run: { prompt: string; binary?: string; system: string; mcpConfig: string; resume?: string; model?: string }): Promise<string> {
+  requireDesktop("Nosh X on your Claude account");
+  return invoke<string>("claude_agent", {
+    run: { prompt: run.prompt, binary: run.binary ?? null, system: run.system, mcp_config: run.mcpConfig, resume: run.resume ?? null, model: run.model ?? null },
+  });
+}

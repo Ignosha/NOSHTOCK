@@ -13,6 +13,7 @@ import Futures from "./pages/Futures";
 import Crypto from "./pages/Crypto";
 import Transfers from "./pages/Transfers";
 import Analyst from "./pages/Analyst";
+import NoshX from "./pages/NoshX";
 import Ledger from "./pages/Ledger";
 import Settings from "./pages/Settings";
 
@@ -24,6 +25,7 @@ export type Route =
   | { page: "futures" }
   | { page: "crypto" }
   | { page: "transfers" }
+  | { page: "noshx" }
   | { page: "analyst" }
   | { page: "ledger" }
   | { page: "settings" };
@@ -32,12 +34,13 @@ export type Nav = (r: Route) => void;
 
 const RAIL: { page: Route["page"]; label: string }[] = [
   { page: "home", label: "Portfolio" },
+  { page: "noshx", label: "Nosh X" },
   { page: "market", label: "All stocks" },
   { page: "options", label: "Options" },
   { page: "futures", label: "Futures" },
   { page: "crypto", label: "Crypto" },
   { page: "transfers", label: "Transfers" },
-  { page: "analyst", label: "Analyst" },
+  { page: "analyst", label: "Autopilot" },
   { page: "ledger", label: "Ledger" },
   { page: "settings", label: "Settings" },
 ];
@@ -177,6 +180,8 @@ export default function App() {
         return <Crypto go={setRoute} />;
       case "transfers":
         return <Transfers />;
+      case "noshx":
+        return <NoshX go={setRoute} />;
       case "analyst":
         return <Analyst go={setRoute} />;
       case "ledger":

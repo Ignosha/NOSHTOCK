@@ -15,6 +15,7 @@
  */
 import { buildDossier, forAnalyst } from "./dossier";
 import { research, type Proposal } from "./analyst";
+import { loadMemory, memoryBrief } from "../noshx/memory";
 import { sweep } from "./sweep";
 import { execute, prepare, readAccount, type PreparedOrder } from "../desk";
 import { getChain, daysToExpiry } from "../market/cboe";
@@ -238,7 +239,13 @@ export async function runCycle(): Promise<void> {
     const dossiers = await Promise.all(
       symbols.map((sym) => buildDossier(sym, { policy, equity: acct.equity, secContact: s.secContact, withOptions: policy.allowOptions, benchmark: bench })),
     );
-    const res = await research(dossiers.map(forAnalyst), policySummary(policy), s);
+    let brief = "";
+    try {
+      brief = memoryBrief(await loadMemory());
+    } catch (e) {
+      brief = `Track record: unfilled (${(e as Error).message}).`;
+    }
+    const res = await research(dossiers.map(forAnalyst), `${policySummary(policy)}\n\n${brief}`, s);
     lastMemo = res.memo;
     await nativeLedger.append({ kind: "research", engine: res.engine, model: res.model, symbols, proposals: res.proposals, usage: res.usage ?? null });
     say("info", `${res.engine}: ${res.proposals.proposals.map((p) => `${p.symbol} ${p.action} (${p.conviction})`).join(" · ")}`);
@@ -259,6 +266,57 @@ export async function runCycle(): Promise<void> {
     busy = false;
     emit();
   }
+}
+
+/**
+ * A proposal from a Nosh X conversation. It takes exactly the analyst's path:
+ * desk sizing, the gate, then the autonomy setting (observe / approval /
+ * autopilot GO only). Returns what happened, in words, for the chat.
+ */
+export async function submitProposal(pr: Proposal, quantity?: number): Promise<{ verdict: string; status: string; note: string; receipt: string; rules: { label: string; result: string; reason: string }[] }> {
+  const s = store.settings();
+  const policy = store.policy();
+  if (store.killSwitch()) throw new Error("Kill switch engaged: no orders.");
+  const acct = await readAccount();
+  await nativeLedger.append({ kind: "noshx-proposal", proposal: pr });
+  let built: { intent: OrderIntent; stop: number | null; target: number | null } | null = null;
+  if (pr.action === "SELL" && pr.instrument !== "option") {
+    const held = acct.positions.find((p) => p.symbol.toUpperCase() === pr.symbol.toUpperCase() && p.instrument !== "option");
+    if (!held) throw new Error(`No ${pr.symbol} position to sell on the ${acct.venue} account.`);
+    const q = await getQuote(pr.symbol);
+    built = {
+      intent: {
+        ...intentBase(held.symbol),
+        origin: "analyst",
+        instrument: held.instrument === "crypto" ? "crypto" : "equity",
+        side: "sell",
+        quantity: quantity && quantity > 0 ? Math.min(quantity, held.quantity) : held.quantity,
+        orderType: "market",
+        limitPrice: null,
+        estPrice: q.price,
+        thesis: pr.thesis,
+        conviction: pr.conviction,
+      },
+      stop: null,
+      target: null,
+    };
+  } else {
+    const dz = await buildDossier(pr.symbol, { policy, equity: acct.equity, secContact: s.secContact, withOptions: pr.instrument === "option" });
+    built = await proposalToIntent(pr, acct.equity, policy, dz.sizing ?? null);
+    if (built && quantity && quantity > 0 && quantity < built.intent.quantity) built.intent.quantity = quantity; // a person may size down, never up
+  }
+  if (!built) throw new Error("The desk could not size this proposal (no ATR sizing or no matching option contract).");
+  const prepared = await prepare(built.intent);
+  const item: QueueItem = { id: built.intent.id, createdAt: Date.now(), proposal: pr, prepared, status: "pending", note: "", stop: built.stop, target: built.target };
+  await act(item);
+  const d = prepared.decision;
+  return {
+    verdict: d.verdict,
+    status: item.status,
+    note: item.note,
+    receipt: d.receipt,
+    rules: d.rules.filter((r) => r.result !== "GO").map((r) => ({ label: r.label, result: r.result, reason: r.reason })),
+  };
 }
 
 export const autopilot = {

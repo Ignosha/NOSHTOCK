@@ -14,7 +14,8 @@ The design follows noshashi's Ledger Desk look, mixed with Robinhood's green/ora
 | Symbol | Live chart, 7-factor quant score, walk-forward backtest, SEC issuer read, options read, headlines, ask-the-analyst and an order ticket that runs through the gate. Global tickers (e.g. `7203.T`, `VOD.L`) can be researched; they can't be traded. |
 | Options | Cboe delayed chains, expected move, payoff chart and option tickets. |
 | Futures | Front-month contracts across indexes, rates, energy, metals, grains and FX. Research only: the Robinhood MCP has no futures order tools. |
-| Analyst | Claude (API key or the Claude CLI) researches with web search and returns a structured proposal. Autonomy is Observe, Propose (you approve) or Autopilot. |
+| Nosh X | The desk's own AI, running on Claude. Chat with it about any stock, coin, option or your account; it reads live data through the desk's tools, proposes trades only through the gate, and learns from its measured track record. |
+| Autopilot | Nosh X researches the best names from the full-market sweep each cycle and proposes trades. Autonomy is Observe, Propose (you approve) or Autopilot. |
 | Transfers | Live: Robinhood cash, buying power and pending deposits, plus a button to Robinhood's own deposit screen for ACH, debit card and Apple Pay. Paper: add or withdraw simulated cash, recorded in the ledger. |
 | Ledger | Hash-chained JSONL of every decision, execution and paper funding event, with chain verification, export and receipt re-checks. |
 
@@ -38,6 +39,19 @@ No market data is made up. If a source can't be reached, the screen says **unfil
 
 Robinhood's agent MCP has no money-movement tools, so the desk cannot start a deposit or withdrawal and never handles bank, card or Apple Pay details. The Transfers page shows your live cash and pending deposits and opens Robinhood's own transfer screen, where Robinhood offers bank (ACH), debit card and Apple Pay deposits.
 
+## Nosh X on your Claude account
+
+Nosh X can run on your own Claude subscription instead of an API key:
+
+1. Install Claude Code and run `claude` once to sign in with your Claude account.
+2. In Settings → Nosh X engine, choose **Your Claude account** (the default).
+
+How it connects: when you message Nosh X, the desk starts a private MCP server on `127.0.0.1` (random port, new secret token each launch) and runs `claude -p` with that server attached. Claude Code can call only the desk tools (quotes, quant scores, dossiers, options, crypto, account, policy, ledger, track record, lessons, `propose_trade`) plus web search and fetch. Shell and file tools are blocked. Usage counts against your Claude plan's limits.
+
+How it learns: every research proposal and trade is in the ledger. Nosh X's track record is measured from it: each call is scored against SPY over the same days, and trades are marked to the live price or matched to later sells. That record, plus lessons Nosh X saves after reviewing it, goes into every chat and every autopilot cycle.
+
+With an API key instead, Nosh X runs the same tools over the Messages API.
+
 ## Safety model (noshashi principles)
 
 - The AI proposes; the deterministic gate decides. NO-GO is never sent. HOLD is sent only on a person's explicit override.
@@ -57,8 +71,8 @@ npm run tauri:dev
 
 Then in Settings:
 
-1. Analyst engine: paste an Anthropic API key (stored in the keychain) or point to the `claude` CLI.
-2. SEC contact email for EDGAR requests.
+1. SEC contact email for EDGAR requests.
+2. Sign in to Claude Code (`claude`) for Nosh X, or save an API key.
 3. Connect Robinhood (OAuth in your browser) and choose the agentic account. Leave the venue on Paper until you've watched it work.
 
 Build a release binary with `npm run tauri:build`. Linux builds need the WebKitGTK 4.1 development packages.
@@ -70,7 +84,7 @@ npm run typecheck && npm test
 ```
 
 ```bash
-cd src-tauri && cargo test
+cd src-tauri && cargo test && cargo build --example bridge_echo
 ```
 
 ## Limits
