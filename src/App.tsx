@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Component, type ReactNode, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isDesktop } from "./lib/native";
 import { isHostedPreview } from "./lib/preview";
 import { search } from "./lib/market/yahoo";
@@ -194,6 +194,21 @@ async function windowAction(a: "min" | "max" | "close") {
   if (a === "close") await w.close();
 }
 
+// Keep navigation and the kill switch available if a route chunk fails.
+class WorkspaceBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <section className="note" role="alert">
+        <p>This screen could not open. Try another tab or reload the desk.</p>
+        <button className="btn sm" onClick={() => window.location.reload()}>Reload desk</button>
+      </section>
+    );
+  }
+}
+
 export default function App() {
   const [route, setRoute] = useState<Route>({ page: "home" });
   const [settings, setSettings] = useState(store.settings());
@@ -318,7 +333,9 @@ export default function App() {
               <a href="https://github.com/Ignosha/NOSHTOCK/actions/workflows/build.yml" target="_blank" rel="noreferrer">Download the desktop app</a>
             </div>
           )}
-          <Suspense fallback={<div role="status" className="faint">Opening workspace…</div>}>{page}</Suspense>
+          <WorkspaceBoundary>
+            <Suspense fallback={<div role="status" className="faint">Opening workspace…</div>}>{page}</Suspense>
+          </WorkspaceBoundary>
         </div>
       </main>
     </div>
