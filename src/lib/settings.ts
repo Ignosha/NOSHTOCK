@@ -22,6 +22,8 @@ export interface Settings {
   universe: "market" | "watchlist";
   minAdvDollars: number;
   sweepEtfs: boolean;
+  /** Who runs autopilot cycles: Nosh X as an agent with the desk tools, or the fixed research pipeline. */
+  driver: "noshx" | "pipeline";
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -41,6 +43,7 @@ export const DEFAULT_SETTINGS: Settings = {
   universe: "market",
   minAdvDollars: 20_000_000,
   sweepEtfs: true,
+  driver: "noshx",
 };
 
 const K = {

@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Nav } from "../App";
-import { Section, Unfilled, fmt, tone, useAsync } from "../components/ui";
+import { Section, Stamp, Unfilled, fmt, tone, useAsync, useTick } from "../components/ui";
+import { autopilot, runCycle } from "../lib/agent/autopilot";
 import { isDesktop } from "../lib/native";
 import { noshx, onToolUse, type ChatTurn } from "../lib/noshx/agent";
 import { loadMemory, scorecard } from "../lib/noshx/memory";
@@ -157,6 +158,7 @@ export default function NoshX({ go }: { go: Nav }) {
         </div>
 
         <aside className="stack" style={{ gap: 20 }}>
+          <AutoTrade go={go} />
           <Section title="Track record" aside={<button className="btn sm ghost" disabled={busy} onClick={() => send("Review your track record and save any lessons the record supports.")}>Review</button>}>
             {mem.error && <div className="faint">{mem.error}</div>}
             {mem.loading && !mem.data && <div className="faint">Measuring from the ledger…</div>}
@@ -204,5 +206,106 @@ export default function NoshX({ go }: { go: Nav }) {
         </aside>
       </div>
     </div>
+  );
+}
+
+function AutoTrade({ go }: { go: Nav }) {
+  const sub = useCallback((f: () => void) => autopilot.onChange(f) as () => void, []);
+  useTick(sub);
+  const [s, setS] = useState(store.settings());
+  const [confirm, setConfirm] = useState(false);
+  const save = (patch: Partial<typeof s>) => {
+    const next = { ...s, ...patch };
+    store.saveSettings(next);
+    setS(next);
+  };
+  const on = autopilot.running() && s.autonomy === "autopilot" && s.driver === "noshx";
+  const live = s.venue === "robinhood";
+  const nxOrders = autopilot.queue().filter((q) => q.proposal).slice(0, 6);
+  const log = autopilot.log().slice(-6).reverse();
+
+  function start() {
+    save({ autonomy: "autopilot", driver: "noshx" });
+    autopilot.start();
+    setConfirm(false);
+  }
+  function stop() {
+    autopilot.stop();
+    save({ autonomy: "propose" });
+  }
+
+  return (
+    <Section title="Auto-trading" aside={on ? <span className="chip up">on</span> : <span className="faint">off</span>}>
+      <div className="stack" style={{ gap: 10 }}>
+        <div className="faint">
+          Every {s.cycleMinutes} min Nosh X checks exits, scans {s.universe === "market" ? "the full-market sweep" : "your watchlist"}, researches the best names and proposes up to {s.maxResearchPerCycle} entries. The gate decides; GO orders are sent, HOLD waits for you, NO-GO never goes.
+        </div>
+        <div className="line">
+          <span>Venue</span>
+          {live ? <span className="chip down">Live · real money</span> : <span className="chip up">Paper · simulated</span>}
+        </div>
+        <div className="line">
+          <span>Every</span>
+          <select className="input" style={{ width: 110 }} value={s.cycleMinutes} onChange={(e) => save({ cycleMinutes: Number(e.target.value) })} disabled={on}>
+            {[5, 15, 30, 60, 120, 240].map((m) => <option key={m} value={m}>{m} min</option>)}
+          </select>
+        </div>
+        {!on && !confirm && (
+          <button className="btn buy" onClick={() => setConfirm(true)}>Let Nosh X trade automatically</button>
+        )}
+        {confirm && (
+          <div className="stack card" style={{ gap: 8 }}>
+            <div>
+              Nosh X will send GO orders on the <b>{live ? "live Robinhood account with real money" : "paper account (simulated cash)"}</b> without asking, within your policy. The kill switch stops it at once.
+            </div>
+            <div className="row">
+              <button className={`btn ${live ? "sell" : "buy"}`} onClick={start}>Start auto-trading</button>
+              <button className="btn ghost" onClick={() => setConfirm(false)}>Cancel</button>
+            </div>
+            <button className="btn sm ghost" onClick={() => go({ page: "settings" })}>Review policy first</button>
+          </div>
+        )}
+        {on && <button className="btn" onClick={stop}>Stop auto-trading</button>}
+        <button
+          className="btn ghost"
+          disabled={autopilot.busy()}
+          onClick={() => {
+            save({ driver: "noshx" });
+            runCycle();
+          }}
+        >
+          {autopilot.busy() ? "Cycle running…" : `Run one test cycle now (${s.autonomy})`}
+        </button>
+        <div className="faint" style={{ fontSize: 12 }}>
+          A test cycle uses the current autonomy: observe records only, propose queues orders for your approval on the Autopilot page, autopilot sends GO orders.
+        </div>
+        {log.length > 0 && (
+          <div className="stack" style={{ gap: 2, fontSize: 12 }}>
+            {log.map((l, i) => (
+              <div key={i} className={l.level === "error" ? "down" : l.level === "warn" ? "faint" : ""}>
+                <span className="faint num">{fmt.time(l.t)}</span> {l.text}
+              </div>
+            ))}
+          </div>
+        )}
+        {nxOrders.length > 0 && (
+          <table className="t">
+            <tbody>
+              {nxOrders.map((q) => {
+                const i = q.prepared.decision.intent;
+                return (
+                  <tr key={q.id} className="click" onClick={() => go({ page: "analyst" })}>
+                    <td className="num">{i.side.toUpperCase()} {i.symbol}</td>
+                    <td className="r num">{Number(i.quantity.toFixed(4))}</td>
+                    <td><Stamp v={q.prepared.decision.verdict} /></td>
+                    <td className="faint">{q.status}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </Section>
   );
 }

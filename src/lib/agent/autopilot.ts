@@ -16,6 +16,7 @@
 import { buildDossier, forAnalyst } from "./dossier";
 import { research, type Proposal } from "./analyst";
 import { loadMemory, memoryBrief } from "../noshx/memory";
+import { noshx, onToolUse } from "../noshx/agent";
 import { sweep } from "./sweep";
 import { execute, prepare, readAccount, type PreparedOrder } from "../desk";
 import { getChain, daysToExpiry } from "../market/cboe";
@@ -209,6 +210,37 @@ async function proposalToIntent(pr: Proposal, equity: number | null, policy: Pol
   };
 }
 
+const TOOL_LOG: Record<string, string> = {
+  get_market_candidates: "checking the market sweep",
+  get_quant: "scoring",
+  get_dossier: "building a dossier",
+  propose_trade: "sending a proposal to the gate",
+  get_account: "reading the account",
+  get_news: "reading headlines",
+  get_options: "reading options",
+};
+
+async function noshxCycle(openPositions: number) {
+  const s = store.settings();
+  const before = queue.length;
+  say("info", "Nosh X is running the cycle");
+  const off = onToolUse((name) => TOOL_LOG[name] && say("info", `Nosh X: ${TOOL_LOG[name]}`));
+  try {
+    const r = await noshx.tradingCycle({
+      maxEntries: s.maxResearchPerCycle,
+      universe: s.universe,
+      watchlist: s.watchlist,
+      exitsNote: `${openPositions} position(s) open after the stop/trail/target check`,
+    });
+    lastMemo = r.text;
+    await nativeLedger.append({ kind: "noshx-cycle", report: r.text, meta: r.meta, autonomy: s.autonomy, venue: s.venue });
+    const made = queue.length - before;
+    say("info", `Nosh X finished (${r.meta}): ${made} order(s) through the gate`);
+  } finally {
+    off();
+  }
+}
+
 export async function runCycle(): Promise<void> {
   if (busy) return;
   busy = true;
@@ -224,6 +256,10 @@ export async function runCycle(): Promise<void> {
     const acct = await exitsPass(policy);
     if (acct.equity != null) store.addSnapshot(acct.equity, acct.venue);
     const held = new Set(acct.positions.map((p) => p.symbol));
+    if (s.driver === "noshx") {
+      await noshxCycle(acct.positions.length);
+      return;
+    }
     const symbols = await candidateSymbols(held);
     if (!symbols.length) {
       say("info", "No candidate clears the quant bar this cycle.");

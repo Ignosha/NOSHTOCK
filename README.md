@@ -52,6 +52,32 @@ How it learns: every research proposal and trade is in the ledger. Nosh X's trac
 
 With an API key instead, Nosh X runs the same tools over the Messages API.
 
+## Installing a build
+
+Every push builds installers on GitHub (Actions → "Build desktop app" → the latest run → Artifacts):
+
+| File | For |
+|---|---|
+| `NOSHTOCK-macos-apple-silicon` / `NOSHTOCK-macos-intel` | `.dmg` for Macs with M-series / Intel chips |
+| `NOSHTOCK-windows` | `.exe` installer (or `.msi`) |
+| `NOSHTOCK-linux` | `.deb` or `.AppImage` |
+
+The builds are not code-signed yet, so the OS warns on first open:
+
+- **macOS**: drag NOSHTOCK to Applications, then run `xattr -dr com.apple.quarantine /Applications/NOSHTOCK.app` once in Terminal (or right-click → Open).
+- **Windows**: SmartScreen → "More info" → "Run anyway".
+
+## Testing Nosh X auto-trading
+
+Start on Paper. Nothing touches real money until you switch the venue to Robinhood yourself.
+
+1. Settings: venue **Paper**, Nosh X engine **Your Claude account** (sign in with `claude` first), and an SEC contact email.
+2. All stocks → start the market sweep, so Nosh X has candidates. Or set Autopilot → Universe to your watchlist.
+3. Nosh X page → **Run one test cycle now**. With autonomy on *propose*, orders wait for you on the Autopilot page; you can see each gate verdict and approve or reject.
+4. When you're happy, **Let Nosh X trade automatically**. It runs every N minutes and sends GO orders on the paper account. Watch the activity list, the Portfolio page and the Ledger.
+5. Ask Nosh X in chat to review its track record after a few days of paper trading.
+6. Only then consider switching the venue to Robinhood. The confirmation names the live account, and the kill switch in the title bar stops everything at once.
+
 ## Safety model (noshashi principles)
 
 - The AI proposes; the deterministic gate decides. NO-GO is never sent. HOLD is sent only on a person's explicit override.

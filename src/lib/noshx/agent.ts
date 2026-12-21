@@ -81,10 +81,10 @@ function mcpConfig(b: BridgeInfo): string {
 
 const SESSION_KEY = "noshtock.noshx.session";
 
-async function chatAccount(message: string): Promise<{ text: string; meta: string }> {
+async function chatAccount(message: string, fresh = false): Promise<{ text: string; meta: string }> {
   const s = store.settings();
   const b = await ensureBridge();
-  const resume = localStorage.getItem(SESSION_KEY) ?? undefined;
+  const resume = fresh ? undefined : localStorage.getItem(SESSION_KEY) ?? undefined;
   const raw = await claudeAgent({ prompt: message, binary: s.cliPath || undefined, system: await systemPrompt(), mcpConfig: mcpConfig(b), resume });
   let env: any;
   try {
@@ -92,7 +92,7 @@ async function chatAccount(message: string): Promise<{ text: string; meta: strin
   } catch {
     throw new Error(`Claude Code returned something that is not JSON: ${raw.slice(0, 300)}`);
   }
-  if (env.session_id) localStorage.setItem(SESSION_KEY, env.session_id);
+  if (env.session_id && !fresh) localStorage.setItem(SESSION_KEY, env.session_id);
   if (env.is_error) {
     // A stale session id is the common cause: start fresh next time.
     if (resume) localStorage.removeItem(SESSION_KEY);
@@ -106,7 +106,7 @@ async function chatAccount(message: string): Promise<{ text: string; meta: strin
 
 let apiHistory: Anthropic.Beta.Messages.BetaMessageParam[] = [];
 
-async function chatApi(message: string): Promise<{ text: string; meta: string }> {
+async function chatApi(message: string, fresh = false): Promise<{ text: string; meta: string }> {
   const s = store.settings();
   const apiKey = await secrets.get(ANTHROPIC_KEY);
   if (!apiKey) throw new Error("No Anthropic API key. Add one in Settings, or switch Nosh X to your Claude account.");
@@ -116,7 +116,7 @@ async function chatApi(message: string): Promise<{ text: string; meta: string }>
     { type: "web_search_20260318", name: "web_search", max_uses: 6 },
   ];
   const system = await systemPrompt();
-  const messages = [...apiHistory, { role: "user" as const, content: message }];
+  const messages = [...(fresh ? [] : apiHistory), { role: "user" as const, content: message }];
   let calls = 0;
   let model = s.model;
   for (let i = 0; i < 16; i++) {
@@ -147,11 +147,11 @@ async function chatApi(message: string): Promise<{ text: string; meta: string }>
       messages.push({ role: "user", content: results });
       continue;
     }
-    apiHistory = messages.slice(-40);
+    if (!fresh) apiHistory = messages.slice(-40);
     const text = res.content.filter((b: any) => b.type === "text").map((b: any) => b.text).join("\n").trim();
     return { text, meta: `API · ${model} · ${calls} tool calls` };
   }
-  apiHistory = messages.slice(-40);
+  if (!fresh) apiHistory = messages.slice(-40);
   return { text: "I ran out of steps before finishing. Ask me to continue.", meta: `API · ${model}` };
 }
 
@@ -162,6 +162,23 @@ export const noshx = {
     const s = store.settings();
     const r = s.engine === "cli" ? await chatAccount(message) : await chatApi(message);
     return { role: "noshx", text: r.text, at: Date.now(), meta: r.meta };
+  },
+  /**
+   * One autonomous trading cycle. Nosh X works in a fresh session (separate
+   * from the chat), uses the desk tools, and sends entries through
+   * propose_trade. What gets sent is decided by the gate and the autonomy
+   * setting, never by Nosh X.
+   */
+  async tradingCycle(opts: { maxEntries: number; universe: "market" | "watchlist"; watchlist: string[]; exitsNote: string }): Promise<{ text: string; meta: string }> {
+    const s = store.settings();
+    const prompt = `TRADING CYCLE ${new Date().toISOString()}. You are running unattended; no person is reading this live.
+
+1. Call get_policy and get_account. If the kill switch is on, stop and say so.
+2. Deterministic exits already ran this cycle: ${opts.exitsNote}. Review the remaining positions; propose a SELL only with a specific, evidenced reason (thesis broken, news, risk).
+3. Find entries: ${opts.universe === "market" ? "call get_market_candidates" : `consider this watchlist: ${opts.watchlist.join(", ")}`}. Shortlist the strongest few with get_quant, then get_dossier and web search on the best. Check earnings dates and news.
+4. Propose at most ${opts.maxEntries} new BUY entries with propose_trade, only where the evidence is strong and your track record supports the conviction. Proposing nothing is fine.
+5. End with a short report: what you checked, what you proposed, each gate verdict and status, and what you passed on and why.`;
+    return s.engine === "cli" ? chatAccount(prompt, true) : chatApi(prompt, true);
   },
   reset() {
     localStorage.removeItem(SESSION_KEY);

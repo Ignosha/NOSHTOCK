@@ -58,6 +58,16 @@ export default function Analyst({ go }: { go: Nav }) {
           )}
         </div>
         <div className="stack">
+          <div className="label">Who runs each cycle</div>
+          <div className="row">
+            <button className={`btn sm ${s.driver === "noshx" ? "primary" : "ghost"}`} onClick={() => save({ driver: "noshx" })}>Nosh X agent</button>
+            <button className={`btn sm ${s.driver === "pipeline" ? "primary" : "ghost"}`} onClick={() => save({ driver: "pipeline" })}>Fixed pipeline</button>
+          </div>
+          <p className="muted" style={{ margin: 0 }}>
+            {s.driver === "noshx"
+              ? "Nosh X decides what to research with the desk tools and proposes through the gate, using its track record."
+              : "The desk builds dossiers for the top candidates and Nosh X returns one structured proposal per symbol."}
+          </p>
           <div className="label">Universe</div>
           <Seg value={s.universe} options={["market", "watchlist"] as const} onChange={(v) => save({ universe: v })} />
           <p className="muted" style={{ margin: 0 }}>
