@@ -1,0 +1,98 @@
+/**
+ * The trading policy: the limits the gate enforces. Versioned — every edit
+ * bumps the version and the receipt records the policy hash it was judged
+ * under, so a decision can be replayed against the exact rules of its day.
+ */
+export interface Policy {
+  version: number;
+  updatedAt: number;
+  // portfolio limits
+  maxPositionPct: number; // of equity
+  maxOrderNotional: number; // USD
+  riskPerTradePct: number;
+  maxTradesPerDay: number;
+  maxDailyLossPct: number; // stop trading for the day beyond this drawdown
+  maxOpenPositions: number;
+  // entry quality
+  minCompositeScore: number; // -100 … 100
+  minConviction: number; // analyst conviction 0 … 100
+  minPrice: number;
+  maxAnnualVol: number;
+  // liquidity
+  maxAdvParticipation: number;
+  maxSpreadBps: number;
+  slippageBudgetBps: number;
+  // data integrity
+  maxQuoteAgeSec: number;
+  maxSourceDivergenceBps: number;
+  requireSourceAgreement: boolean;
+  requireOpenSession: boolean;
+  // exits
+  stopAtr: number;
+  targetAtr: number;
+  trailAtr: number;
+  // options
+  allowOptions: boolean;
+  minDte: number;
+  maxOptionSpreadPct: number;
+  minOpenInterest: number;
+  maxOptionsRiskPct: number; // premium at risk per trade, of equity
+  // instruments
+  allowShort: boolean;
+  allowFractional: boolean;
+  denylist: string[];
+  allowlist: string[]; // empty = any symbol
+}
+
+export const DEFAULT_POLICY: Policy = {
+  version: 1,
+  updatedAt: 0,
+  maxPositionPct: 0.1,
+  maxOrderNotional: 2_500,
+  riskPerTradePct: 0.005,
+  maxTradesPerDay: 6,
+  maxDailyLossPct: 0.02,
+  maxOpenPositions: 10,
+  minCompositeScore: 25,
+  minConviction: 60,
+  minPrice: 5,
+  maxAnnualVol: 0.9,
+  maxAdvParticipation: 0.01,
+  maxSpreadBps: 25,
+  slippageBudgetBps: 15,
+  maxQuoteAgeSec: 120,
+  maxSourceDivergenceBps: 30,
+  requireSourceAgreement: true,
+  requireOpenSession: true,
+  stopAtr: 2,
+  targetAtr: 4,
+  trailAtr: 3,
+  allowOptions: false,
+  minDte: 14,
+  maxOptionSpreadPct: 0.08,
+  minOpenInterest: 500,
+  maxOptionsRiskPct: 0.01,
+  allowShort: false,
+  allowFractional: true,
+  denylist: [],
+  allowlist: [],
+};
+
+export async function sha256Hex(text: string): Promise<string> {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** Canonical JSON: keys sorted at every depth, so the same object always hashes the same. */
+export function canonical(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value ?? null);
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  const o = value as Record<string, unknown>;
+  return `{${Object.keys(o)
+    .filter((k) => o[k] !== undefined)
+    .sort()
+    .map((k) => `${JSON.stringify(k)}:${canonical(o[k])}`)
+    .join(",")}}`;
+}
+
+export const policyHash = (p: Policy) => sha256Hex(canonical(p));

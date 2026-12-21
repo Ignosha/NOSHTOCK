@@ -1,0 +1,180 @@
+import { useCallback, useState } from "react";
+import type { Nav } from "../App";
+import { RuleTable, Seg, Stamp, fmt, useTick } from "../components/ui";
+import { autopilot, policySummary, runCycle } from "../lib/agent/autopilot";
+import { sweep } from "../lib/agent/sweep";
+import { store, type Autonomy } from "../lib/settings";
+
+const MODE_COPY: Record<Autonomy, string> = {
+  observe: "Research and judge only. Every proposal and verdict is recorded; nothing is sent.",
+  propose: "Research and judge, then queue each order for you. GO and HOLD wait for your approval; approval re-reads live inputs first.",
+  autopilot: "Research, judge and send GO orders automatically within your policy. HOLD waits for you; NO-GO is never sent. Exits by stop, trail and target run every cycle.",
+};
+
+export default function Analyst({ go }: { go: Nav }) {
+  const sub = useCallback((f: () => void) => autopilot.onChange(f) as () => void, []);
+  useTick(sub);
+  const [s, setS] = useState(store.settings());
+  const save = (patch: Partial<typeof s>) => {
+    const next = { ...s, ...patch };
+    setS(next);
+    store.saveSettings(next);
+  };
+  const [confirmAuto, setConfirmAuto] = useState(false);
+  const queue = autopilot.queue();
+  const log = autopilot.log();
+  const policy = store.policy();
+  const swept = sweep.rows().length;
+
+  return (
+    <div className="stack" style={{ gap: 28 }}>
+      <div>
+        <h1 className="page-title">Nosh X · Autopilot</h1>
+        <p className="page-sub">Nosh X researches the strongest names the quant model finds across the whole market, proposes trades with a thesis and sources, and the gate decides. It learns from its measured track record each cycle, and never holds the order tools.</p>
+      </div>
+
+      <div className="grid cols-2">
+        <div className="stack">
+          <div className="label">Autonomy</div>
+          <Seg
+            value={s.autonomy}
+            options={["observe", "propose", "autopilot"] as const}
+            onChange={(v) => {
+              if (v === "autopilot" && s.autonomy !== "autopilot") setConfirmAuto(true);
+              else save({ autonomy: v });
+            }}
+          />
+          <p className="muted" style={{ margin: 0 }}>{MODE_COPY[s.autonomy]}</p>
+          {confirmAuto && (
+            <div className="note stack">
+              <div>
+                Autopilot sends orders without asking, on the <b>{s.venue === "paper" ? "paper venue" : "Robinhood agentic account with real money"}</b>, within policy v{policy.version}. Trading involves risk of loss, and Claude's research can be wrong.
+              </div>
+              <div className="row">
+                <button className="btn danger" onClick={() => { save({ autonomy: "autopilot" }); setConfirmAuto(false); }}>Enable autopilot</button>
+                <button className="btn ghost" onClick={() => setConfirmAuto(false)}>Cancel</button>
+              </div>
+            </div>
+          )}
+        </div>
+        <div className="stack">
+          <div className="label">Who runs each cycle</div>
+          <div className="row">
+            <button className={`btn sm ${s.driver === "noshx" ? "primary" : "ghost"}`} onClick={() => save({ driver: "noshx" })}>Nosh X agent</button>
+            <button className={`btn sm ${s.driver === "pipeline" ? "primary" : "ghost"}`} onClick={() => save({ driver: "pipeline" })}>Fixed pipeline</button>
+          </div>
+          <p className="muted" style={{ margin: 0 }}>
+            {s.driver === "noshx"
+              ? "Nosh X decides what to research with the desk tools and proposes through the gate, using its track record."
+              : "The desk builds dossiers for the top candidates and Nosh X returns one structured proposal per symbol."}
+          </p>
+          <div className="label">Universe</div>
+          <Seg value={s.universe} options={["market", "watchlist"] as const} onChange={(v) => save({ universe: v })} />
+          <p className="muted" style={{ margin: 0 }}>
+            {s.universe === "market"
+              ? `Every listed stock and ETF; ${swept.toLocaleString()} scored by the sweep. Candidates need ≥ $${fmt.compact(s.minAdvDollars)} daily volume and composite ≥ ${policy.minCompositeScore}.`
+              : `Your watchlist: ${s.watchlist.join(", ")}.`}{" "}
+            {s.universe === "market" && <button className="btn sm ghost" onClick={() => go({ page: "market" })}>Sweep →</button>}
+          </p>
+          <div className="row">
+            <span className="label">Research per cycle</span>
+            <input className="input num" style={{ width: 60 }} type="number" min={1} max={10} value={s.maxResearchPerCycle} onChange={(e) => save({ maxResearchPerCycle: Math.max(1, Math.min(10, Number(e.target.value))) })} />
+            <span className="label">Every</span>
+            <input className="input num" style={{ width: 70 }} type="number" min={5} value={s.cycleMinutes} onChange={(e) => save({ cycleMinutes: Math.max(5, Number(e.target.value)) })} />
+            <span className="faint">min</span>
+          </div>
+        </div>
+      </div>
+
+      <div className="row">
+        <button className="btn primary" disabled={autopilot.busy()} onClick={() => runCycle()}>{autopilot.busy() ? "Cycle running…" : "Run one cycle now"}</button>
+        {autopilot.running() ? (
+          <button className="btn" onClick={() => autopilot.stop()}>Stop scheduler</button>
+        ) : (
+          <button className="btn" onClick={() => autopilot.start()}>Start scheduler (every {s.cycleMinutes} min)</button>
+        )}
+        <span className="faint">Engine: {s.engine === "api" ? `Anthropic API · ${s.model} · effort ${s.effort}` : "Claude Code CLI"} · venue {s.venue}</span>
+      </div>
+
+      <section className="panel">
+        <h3>Queue</h3>
+        {queue.length === 0 && <div className="empty">No proposals yet. Run a cycle.</div>}
+        <div className="stack" style={{ gap: 18 }}>
+          {queue.map((q) => {
+            const d = q.prepared.decision;
+            return (
+              <div key={q.id} className="card stack">
+                <div className="spread">
+                  <div className="row">
+                    <Stamp v={d.verdict} />
+                    <button className="btn ghost" onClick={() => go({ page: "symbol", symbol: d.intent.symbol })}>
+                      <span className="num" style={{ fontSize: 15 }}>{d.intent.side.toUpperCase()} {d.intent.quantity} {d.intent.option?.occ ?? d.intent.symbol}</span>
+                    </button>
+                    <span className="faint">{d.intent.origin}{q.proposal ? ` · conviction ${q.proposal.conviction} · ${q.proposal.horizon_days}d` : ""}</span>
+                  </div>
+                  <span className={`label ${q.status === "sent" ? "v-GO" : q.status === "pending" ? "v-HOLD" : ""}`}>{q.status}</span>
+                </div>
+                {q.proposal && (
+                  <>
+                    <div>{q.proposal.thesis}</div>
+                    <div className="grid cols-2" style={{ gap: 16 }}>
+                      <div><div className="label">Risks</div><ul style={{ margin: 0, paddingLeft: 18 }}>{q.proposal.risks.map((r, i) => <li key={i}>{r}</li>)}</ul></div>
+                      <div><div className="label">Catalysts</div><ul style={{ margin: 0, paddingLeft: 18 }}>{q.proposal.catalysts.map((r, i) => <li key={i}>{r}</li>)}</ul></div>
+                    </div>
+                    {q.proposal.disagrees_with_model && <div className="note">The analyst disagrees with the quant model here.</div>}
+                    {q.proposal.sources.length > 0 && (
+                      <details>
+                        <summary>{q.proposal.sources.length} sources</summary>
+                        {q.proposal.sources.map((u) => <div key={u} className="receipt"><a href={u} target="_blank" rel="noreferrer">{u}</a></div>)}
+                      </details>
+                    )}
+                  </>
+                )}
+                {!q.proposal && d.intent.thesis && <div>{d.intent.thesis}</div>}
+                <details>
+                  <summary>Gate: {d.rules.length} rules · policy v{d.policyVersion}</summary>
+                  <RuleTable rules={d.rules} />
+                </details>
+                <div className="receipt">receipt {d.receipt}</div>
+                <div className="spread">
+                  <span className="faint">{q.note}</span>
+                  {q.status === "pending" && (
+                    <div className="row">
+                      {d.verdict === "GO" && <button className="btn buy" onClick={() => autopilot.approve(q.id, false)}>Approve</button>}
+                      {d.verdict === "HOLD" && <button className="btn" onClick={() => autopilot.approve(q.id, true)}>Override HOLD</button>}
+                      <button className="btn ghost" onClick={() => autopilot.reject(q.id)}>Reject</button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      <div className="grid cols-2">
+        <section className="panel">
+          <h3>Activity</h3>
+          <div className="log">
+            {log.length === 0 && <div className="faint">Quiet.</div>}
+            {[...log].reverse().map((l, i) => (
+              <div key={i} className={l.level}>
+                <span className="faint">{new Date(l.t).toLocaleTimeString()}</span> {l.text}
+              </div>
+            ))}
+          </div>
+        </section>
+        <section className="panel">
+          <h3>Policy the analyst is told</h3>
+          <pre className="mono faint" style={{ whiteSpace: "pre-wrap", fontSize: 12, margin: 0 }}>{policySummary(policy)}</pre>
+          {autopilot.memo() && (
+            <details style={{ marginTop: 12 }}>
+              <summary>Last research memo</summary>
+              <div className="memo">{autopilot.memo()}</div>
+            </details>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}

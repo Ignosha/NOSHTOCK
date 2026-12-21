@@ -1,0 +1,190 @@
+/**
+ * The desk tools Nosh X can call. Each reads live data or goes through the
+ * gate; none can place an order directly. The same list is served to Claude
+ * Code over MCP (your Claude account) and to the Messages API (API key).
+ */
+import { z } from "zod";
+import { ProposalSchema } from "../agent/analyst";
+import { policySummary, submitProposal } from "../agent/autopilot";
+import { buildDossier, forAnalyst } from "../agent/dossier";
+import { sweep } from "../agent/sweep";
+import { readAccount } from "../desk";
+import { atmIv, daysToExpiry, expectedMove, getChain } from "../market/cboe";
+import { allCoins, marketsFor, marketsPage } from "../market/crypto";
+import { getDaily, getQuote, news, search } from "../market/yahoo";
+import { nativeLedger } from "../native";
+import { computeSignal } from "../quant/signals";
+import { store } from "../settings";
+import { addLesson, loadMemory, memoryBrief, scorecard } from "./memory";
+
+export interface DeskTool {
+  name: string;
+  description: string;
+  schema: z.ZodObject<any>;
+  run: (args: any) => Promise<unknown>;
+}
+
+const sym = z.string().min(1).max(20).describe("Ticker as Yahoo spells it: AAPL, BRK-B, BTC-USD, ES=F, 7203.T");
+
+const proposal = ProposalSchema.shape.proposals.element;
+
+export const DESK_TOOLS: DeskTool[] = [
+  {
+    name: "get_quote",
+    description: "Live quote for any stock, ETF, index, future or crypto pair: price, change, exchange, and when the source set the price.",
+    schema: z.object({ symbol: sym }),
+    run: async ({ symbol }) => getQuote(symbol),
+  },
+  {
+    name: "search_symbols",
+    description: "Find tickers by company or coin name.",
+    schema: z.object({ query: z.string().min(1) }),
+    run: async ({ query }) => (await search(query)).slice(0, 12),
+  },
+  {
+    name: "get_quant",
+    description: "The desk's 7-factor quant read on a symbol from 2 years of daily bars: composite score (-100..100), stance, each factor, ATR, volatility, RSI, beta vs SPY.",
+    schema: z.object({ symbol: sym }),
+    run: async ({ symbol }) => {
+      const [d, spy] = await Promise.all([getDaily(symbol, "2y"), getDaily("SPY", "2y").catch(() => null)]);
+      const s = computeSignal(symbol, d.bars, spy?.bars);
+      return { ...s, factors: s.factors.map((f) => ({ factor: f.label, reading: f.display, score: f.score })) };
+    },
+  },
+  {
+    name: "get_dossier",
+    description: "Full research dossier for one symbol: live quote, quant factors, walk-forward backtest of the desk's signal, liquidity, desk position sizing, SEC issuer facts, headlines and an options read. Slower; use for a symbol you are seriously considering.",
+    schema: z.object({ symbol: sym }),
+    run: async ({ symbol }) => {
+      const s = store.settings();
+      const p = store.policy();
+      const acct = await readAccount().catch(() => null);
+      return forAnalyst(await buildDossier(symbol, { policy: p, equity: acct?.equity ?? null, secContact: s.secContact, withOptions: true }));
+    },
+  },
+  {
+    name: "get_news",
+    description: "Latest headlines for a symbol with publisher, date and link.",
+    schema: z.object({ symbol: sym }),
+    run: async ({ symbol }) => news(symbol, 10),
+  },
+  {
+    name: "get_options",
+    description: "Options read for an underlying (Cboe, delayed): expirations, ATM implied vol and expected move for the chosen expiry, and the contracts nearest the money.",
+    schema: z.object({ symbol: sym, expiration: z.string().optional().describe("YYYY-MM-DD; nearest with at least 7 days if omitted") }),
+    run: async ({ symbol, expiration }) => {
+      const ch = await getChain(symbol);
+      const exps = [...new Set(ch.contracts.map((c) => c.expiration))].sort();
+      const exp = expiration && exps.includes(expiration) ? expiration : exps.find((e) => daysToExpiry(e) >= 7) ?? exps[0];
+      const near = ch.contracts
+        .filter((c) => c.expiration === exp)
+        .sort((a, b) => Math.abs(a.strike - ch.underlyingPrice) - Math.abs(b.strike - ch.underlyingPrice))
+        .slice(0, 12)
+        .map((c) => ({ occ: c.occ, type: c.type, strike: c.strike, bid: c.bid, ask: c.ask, iv: c.iv, delta: c.delta, openInterest: c.openInterest, volume: c.volume }));
+      return { underlying: symbol, price: ch.underlyingPrice, readAt: ch.readAt, source: ch.source, expirations: exps.slice(0, 16), expiration: exp, atmIv: atmIv(ch, exp), expectedMove: expectedMove(ch, exp), nearTheMoney: near };
+    },
+  },
+  {
+    name: "get_crypto_market",
+    description: "Crypto market from CoinGecko: a page of coins ranked by market cap, or coins matching a search across every listed asset.",
+    schema: z.object({ page: z.number().int().min(1).max(80).optional(), query: z.string().optional() }),
+    run: async ({ page, query }) => {
+      if (query) {
+        const t = query.toLowerCase();
+        const ids = (await allCoins()).coins.filter((c) => c.symbol.toLowerCase() === t || c.name.toLowerCase().includes(t)).slice(0, 25).map((c) => c.id);
+        return (await marketsFor(ids)).map(({ spark7d, ...r }) => r);
+      }
+      return (await marketsPage(page ?? 1, 50)).map(({ spark7d, ...r }) => r);
+    },
+  },
+  {
+    name: "get_market_candidates",
+    description: "Best candidates from the desk's latest full-market quant sweep, filtered by the policy's liquidity, price and score floors.",
+    schema: z.object({ n: z.number().int().min(1).max(50).optional() }),
+    run: async ({ n }) => {
+      const s = store.settings();
+      const p = store.policy();
+      const rows = sweep.candidates({ n: n ?? 15, minAdv: s.minAdvDollars, minPrice: p.minPrice, minScore: p.minCompositeScore });
+      return rows.length ? rows : { unfilled: "No fresh sweep yet. The person can start it on the All stocks page; meanwhile use get_quant on specific symbols." };
+    },
+  },
+  {
+    name: "get_account",
+    description: "The active account (paper or live Robinhood): equity, cash, positions with average cost, and the venue.",
+    schema: z.object({}),
+    run: async () => readAccount(),
+  },
+  {
+    name: "get_policy",
+    description: "The person's risk policy the gate enforces, plus autonomy mode and kill-switch state.",
+    schema: z.object({}),
+    run: async () => ({ policy: policySummary(store.policy()), autonomy: store.settings().autonomy, venue: store.settings().venue, killSwitch: store.killSwitch() }),
+  },
+  {
+    name: "read_ledger",
+    description: "Recent ledger entries: gate decisions, executions, research, lessons. Use to explain what the desk did and why.",
+    schema: z.object({ limit: z.number().int().min(1).max(100).optional() }),
+    run: async ({ limit }) => {
+      const recs = await nativeLedger.read(limit ?? 30);
+      return recs.map((r) => {
+        let p: any = null;
+        try {
+          p = JSON.parse(r.payload);
+        } catch {
+          /* raw */
+        }
+        if (p?.kind === "decision") {
+          const d = p.decision;
+          return { seq: r.seq, at: new Date(r.ts).toISOString(), kind: "decision", symbol: d.intent.symbol, side: d.intent.side, quantity: d.intent.quantity, verdict: d.verdict, receipt: d.receipt, blocking: d.rules.filter((x: any) => x.result !== "GO").map((x: any) => `${x.label}: ${x.reason}`) };
+        }
+        return { seq: r.seq, at: new Date(r.ts).toISOString(), ...p };
+      });
+    },
+  },
+  {
+    name: "get_track_record",
+    description: "Your own measured record on this desk: past calls scored against SPY, trades marked to market, hit rates by conviction, and your saved lessons.",
+    schema: z.object({}),
+    run: async () => {
+      const m = await loadMemory(true);
+      return { brief: memoryBrief(m), scorecard: scorecard(m), recentCalls: m.calls.slice(-20), trades: m.trades.slice(-20), unfilled: m.unfilled };
+    },
+  },
+  {
+    name: "remember_lesson",
+    description: "Save a short lesson learned from your track record (e.g. 'my high-conviction BUYs before earnings underperformed'). It is written to the ledger and shown to you in every later session. Only save lessons backed by the record.",
+    schema: z.object({ text: z.string().min(8).max(600), tags: z.array(z.string()).max(6).optional() }),
+    run: async ({ text, tags }) => addLesson(text, tags ?? []),
+  },
+  {
+    name: "propose_trade",
+    description:
+      "Propose an order. The desk sizes it from volatility and policy, the deterministic gate returns GO / HOLD / NO-GO, and the person's autonomy setting decides: observe (record only), propose (queued for the person's approval) or autopilot (GO orders are sent). You cannot bypass the gate. SELL closes an existing position. Returns the verdict and any rules that did not pass.",
+    schema: proposal.extend({ quantity: z.number().positive().optional().describe("Optional smaller size than the desk's sizing; never larger") }),
+    run: async ({ quantity, ...pr }) => submitProposal(pr, quantity),
+  },
+];
+
+/** MCP tool descriptors for tools/list. */
+export function mcpTools() {
+  return DESK_TOOLS.map((t) => ({ name: t.name, description: t.description, inputSchema: z.toJSONSchema(t.schema) }));
+}
+
+const MAX_RESULT = 60_000;
+
+/** Run one tool and shape the reply as an MCP CallToolResult. */
+export async function runTool(name: string, args: unknown): Promise<{ content: { type: "text"; text: string }[]; isError?: boolean }> {
+  const t = DESK_TOOLS.find((x) => x.name === name);
+  if (!t) return { content: [{ type: "text", text: `Unknown tool ${name}` }], isError: true };
+  const parsed = t.schema.safeParse(args ?? {});
+  if (!parsed.success) return { content: [{ type: "text", text: `Invalid arguments: ${parsed.error.issues.map((i) => `${i.path.join(".")} ${i.message}`).join("; ")}` }], isError: true };
+  try {
+    const out = await t.run(parsed.data);
+    let text = JSON.stringify(out, null, 1);
+    if (text.length > MAX_RESULT) text = text.slice(0, MAX_RESULT) + "\n…(truncated)";
+    return { content: [{ type: "text", text }] };
+  } catch (e) {
+    // A source that cannot be reached is reported, never filled in.
+    return { content: [{ type: "text", text: `unfilled: ${(e as Error).message}` }], isError: true };
+  }
+}
