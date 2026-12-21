@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isDesktop } from "./lib/native";
+import { isHostedPreview } from "./lib/noshx/agent";
 import { search } from "./lib/market/yahoo";
 import { store } from "./lib/settings";
 import { robinhood } from "./lib/broker/robinhood";
@@ -233,7 +234,8 @@ export default function App() {
       <main className="main">
         {!isDesktop() && (
           <div className="card faint" style={{ marginBottom: 20, fontSize: 13 }}>
-            Web preview. Market data, the ledger, Robinhood and auto-trading run in the NOSHTOCK desktop app; here sources the browser can't reach show as unfilled, never as made-up numbers. Nosh X chat works here on your Claude account with live web search.{" "}
+            Web preview. Market data, the ledger, Robinhood and auto-trading run in the NOSHTOCK desktop app; here, sources the browser can't reach show as unfilled, never as made-up numbers.{" "}
+            {isHostedPreview() ? "Nosh X chat works here on your Claude account with live web search." : "Nosh X chat needs the desktop app or the claude.ai preview, which run it on your Claude account."}{" "}
             <a href="https://github.com/Ignosha/NOSHTOCK/actions/workflows/build.yml" target="_blank" rel="noreferrer">Download the desktop app</a>
           </div>
         )}

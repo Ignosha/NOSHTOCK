@@ -199,6 +199,7 @@ export const noshx = {
       const p = await chatPreview(message);
       return { role: "noshx", text: p.text, at: Date.now(), meta: p.meta, sources: p.sources };
     }
+    if (!isDesktop()) throw new Error("Nosh X chat runs in the desktop app, or in the claude.ai preview on your Claude account. This browser page has no way to reach Claude.");
     const s = store.settings();
     const r = s.engine === "cli" ? await chatAccount(message) : await chatApi(message);
     return { role: "noshx", text: r.text, at: Date.now(), meta: r.meta };
