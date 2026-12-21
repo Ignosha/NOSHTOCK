@@ -103,7 +103,10 @@ export default function Login() {
 
           <div className="or"><span>or</span></div>
 
-          <button className="btn xl" onClick={() => store.setSession({ via: "paper", at: Date.now() })}>
+          <button className="btn xl" onClick={() => {
+            store.saveSettings({ ...store.settings(), venue: "paper" });
+            store.setSession({ via: "paper", at: Date.now() });
+          }}>
             Continue with paper
           </button>
           <p className="faint" style={{ fontSize: 12, lineHeight: 1.5 }}>

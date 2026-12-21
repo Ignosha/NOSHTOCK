@@ -245,6 +245,20 @@ export default function Settings() {
       <RobinhoodPanel s={s} save={save} />
       <PolicyEditor />
 
+      <Section title="Research plans" aside={<span className="faint">Pricing preview · USD per month</span>}>
+        {[
+          ["Starter", "Market watchlists and paper trading", 49],
+          ["Pro", "Nosh X research and backtesting", 149],
+          ["Elite", "Options analysis and portfolio risk", 349],
+          ["Quant", "Market sweeps and decision history", 799],
+        ].map(([name, focus, price]) => (
+          <div className="spread" key={name} style={{ padding: "12px 0", gap: 16 }}>
+            <div><strong>{name}</strong><div className="faint">{focus}</div></div>
+            <strong className="num">${price}</strong>
+          </div>
+        ))}
+        <p className="faint">Proposed plans only. No charges or feature restrictions. AI provider fees are separate.</p>
+      </Section>
       <Section title="Data & universe">
         <div className="stack">
           <label className="spread"><span>SEC contact email (sent in the User-Agent to SEC EDGAR, as the SEC requires)</span><input className="input" style={{ width: 280 }} value={s.secContact} placeholder="you@example.com" onChange={(e) => save({ secContact: e.target.value.trim() })} /></label>

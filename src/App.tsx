@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isDesktop } from "./lib/native";
-import { isHostedPreview } from "./lib/noshx/agent";
+import { isHostedPreview } from "./lib/preview";
 import { search } from "./lib/market/yahoo";
 import { store } from "./lib/settings";
 import { robinhood } from "./lib/broker/robinhood";
@@ -8,17 +8,17 @@ import { autopilot } from "./lib/agent/autopilot";
 import { Scramble, fmt, tone, useAsync, useTick } from "./components/ui";
 import { getQuotes } from "./lib/market/yahoo";
 import Login from "./pages/Login";
-import Home from "./pages/Home";
-import Market from "./pages/Market";
-import SymbolPage from "./pages/Symbol";
-import Options from "./pages/Options";
-import Futures from "./pages/Futures";
-import Crypto from "./pages/Crypto";
-import Transfers from "./pages/Transfers";
-import Analyst from "./pages/Analyst";
-import NoshX from "./pages/NoshX";
-import Ledger from "./pages/Ledger";
-import Settings from "./pages/Settings";
+const Home = lazy(() => import("./pages/Home"));
+const Market = lazy(() => import("./pages/Market"));
+const SymbolPage = lazy(() => import("./pages/Symbol"));
+const Options = lazy(() => import("./pages/Options"));
+const Futures = lazy(() => import("./pages/Futures"));
+const Crypto = lazy(() => import("./pages/Crypto"));
+const Transfers = lazy(() => import("./pages/Transfers"));
+const Analyst = lazy(() => import("./pages/Analyst"));
+const NoshX = lazy(() => import("./pages/NoshX"));
+const Ledger = lazy(() => import("./pages/Ledger"));
+const Settings = lazy(() => import("./pages/Settings"));
 
 export type Route =
   | { page: "home" }
@@ -226,17 +226,19 @@ export default function App() {
 
   // Reconnect to Robinhood silently when a login is already saved.
   useEffect(() => {
-    if (!isDesktop()) return;
+    if (!isDesktop() || !session || (session.via !== "robinhood" && settings.venue !== "robinhood")) return;
+    let active = true;
     robinhood.hasSavedLogin().then((has) => {
-      if (has && robinhood.state === "disconnected") robinhood.connect().catch(() => undefined);
+      if (active && has && robinhood.state === "disconnected") robinhood.connect().catch(() => undefined);
     });
-  }, []);
+    return () => { active = false; };
+  }, [session, settings.venue]);
 
   const pending = autopilot.queue().filter((q) => q.status === "pending").length;
   const page = useMemo(() => {
     switch (route.page) {
       case "home":
-        return <Home go={setRoute} />;
+        return <Home key={JSON.stringify([settings.venue, settings.rhAccount, settings.rhRhsAccount, robinhood.state])} go={setRoute} />;
       case "market":
         return <Market go={setRoute} />;
       case "symbol":
@@ -316,7 +318,7 @@ export default function App() {
               <a href="https://github.com/Ignosha/NOSHTOCK/actions/workflows/build.yml" target="_blank" rel="noreferrer">Download the desktop app</a>
             </div>
           )}
-          {page}
+          <Suspense fallback={<div role="status" className="faint">Opening workspace…</div>}>{page}</Suspense>
         </div>
       </main>
     </div>

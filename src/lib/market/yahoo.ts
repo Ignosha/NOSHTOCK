@@ -95,12 +95,23 @@ function toBars(r: NonNullable<ChartReply["chart"]["result"]>[number]): Bar[] {
   return bars;
 }
 
-export async function getSeries(symbol: string, range: RangeKey): Promise<Series> {
+// Only share overlapping reads. Never reuse a completed response.
+const pendingSeries = new Map<string, Promise<Series>>();
+export function getSeries(symbol: string, range: RangeKey): Promise<Series> {
+  const key = JSON.stringify([symbol, range]);
+  const active = pendingSeries.get(key);
+  if (active) return active;
+  const request = loadSeries(symbol, range).finally(() => pendingSeries.delete(key));
+  pendingSeries.set(key, request);
+  return request;
+}
+
+async function loadSeries(symbol: string, range: RangeKey): Promise<Series> {
   const { range: r, interval } = RANGE_PARAMS[range];
+  const readAt = Date.now();
   const raw = await chartRaw(symbol, r, interval);
   const res = raw.chart.result?.[0];
   if (!res) throw new SourceError(SOURCE, raw.chart.error?.description ?? `no data for ${symbol}`);
-  const readAt = Date.now();
   const quote = toQuote(symbol, res.meta, readAt);
   // For the intraday view the baseline is yesterday's close, not the first bar.
   if (range === "1D" && Number.isFinite(res.meta.previousClose)) {

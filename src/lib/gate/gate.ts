@@ -102,9 +102,10 @@ export function evaluateRules(intent: OrderIntent, ctx: GateContext, now = Date.
   // 3. Quote freshness
   if (!ctx.quote) r.push(rule("fresh", "Quote freshness", "no quote", `≤ ${p.maxQuoteAgeSec}s`, "HOLD", "No live price was read; nothing is substituted."));
   else {
-    const age = (now - ctx.quote.readAt) / 1000;
-    r.push(age <= p.maxQuoteAgeSec
-      ? rule("fresh", "Quote freshness", `${age.toFixed(0)}s`, `≤ ${p.maxQuoteAgeSec}s`, "GO", `${ctx.quote.source} read ${age.toFixed(0)}s ago.`)
+    const { asOf, readAt } = ctx.quote;
+    const age = (now - Math.min(asOf, readAt)) / 1000;
+    r.push(asOf > 0 && readAt > 0 && asOf <= now && readAt <= now && age <= p.maxQuoteAgeSec
+      ? rule("fresh", "Quote freshness", `${age.toFixed(0)}s`, `≤ ${p.maxQuoteAgeSec}s`, "GO", `${ctx.quote.source} quote age ${age.toFixed(0)}s.`)
       : rule("fresh", "Quote freshness", `${age.toFixed(0)}s`, `≤ ${p.maxQuoteAgeSec}s`, "HOLD", "Price is stale; re-read before deciding."));
   }
 

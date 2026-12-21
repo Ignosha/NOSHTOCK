@@ -58,9 +58,8 @@ type Sample = ((input: unknown, opts?: any) => Promise<{ text: string; truncated
 };
 
 /** True when this build runs as a claude.ai page rather than the desktop app. */
-export function isHostedPreview(): boolean {
-  return !isDesktop() && typeof window !== "undefined" && typeof (window as any).claude?.use === "function";
-}
+import { isHostedPreview } from "../preview";
+export { isHostedPreview };
 
 let previewHistory: { role: "user" | "assistant"; content: string }[] = [];
 

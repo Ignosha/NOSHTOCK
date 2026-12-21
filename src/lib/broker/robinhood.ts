@@ -8,9 +8,8 @@
  * PKCE) with a loopback redirect. Tokens live in the OS keychain.
  * Orders reach only the account Robinhood marks agentic_allowed.
  */
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { UnauthorizedError, type OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
+import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import type { OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
 import type { OAuthClientInformationMixed, OAuthClientMetadata, OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
 import { netFetch } from "../http";
 import { OAUTH_REDIRECT, oauthListen, openExternal, secrets, type OAuthCallback } from "../native";
@@ -106,12 +105,6 @@ export class RobinhoodMcp {
     this.listeners.forEach((f) => f());
   }
 
-  private transport() {
-    return new StreamableHTTPClientTransport(new URL(ROBINHOOD_MCP_URL), {
-      authProvider: this.provider,
-      fetch: netFetch as any,
-    });
-  }
 
   async hasSavedLogin(): Promise<boolean> {
     try {
@@ -123,9 +116,21 @@ export class RobinhoodMcp {
 
   async connect(): Promise<void> {
     this.set("connecting");
+    const [{ Client }, { StreamableHTTPClientTransport }, { UnauthorizedError }] = await Promise.all([
+      import("@modelcontextprotocol/sdk/client/index.js"),
+      import("@modelcontextprotocol/sdk/client/streamableHttp.js"),
+      import("@modelcontextprotocol/sdk/client/auth.js"),
+    ]).catch((error) => {
+      this.set("error", "Unable to load Robinhood connection tools.");
+      throw error;
+    });
+    const transport = () => new StreamableHTTPClientTransport(new URL(ROBINHOOD_MCP_URL), {
+      authProvider: this.provider,
+      fetch: netFetch as any,
+    });
     const client = new Client({ name: "noshtock-desk", version: "0.1.0" });
     try {
-      await client.connect(this.transport());
+      await client.connect(transport());
     } catch (e) {
       if (!(e instanceof UnauthorizedError)) {
         this.set("error", (e as Error).message);
@@ -144,9 +149,9 @@ export class RobinhoodMcp {
         this.set("error", cb.error ?? "Sign-in was not completed");
         throw new Error(cb.error ?? "Sign-in was not completed");
       }
-      const t = this.transport();
+      const t = transport();
       await t.finishAuth(cb.code);
-      await client.connect(this.transport());
+      await client.connect(transport());
     }
     this.client = client;
     const list = await client.listTools();

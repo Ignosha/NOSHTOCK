@@ -90,6 +90,7 @@ export async function readAccount(): Promise<AccountView> {
 }
 
 export interface PreparedOrder {
+  scope: string;
   decision: Decision;
   signal: Signal | null;
   contract: OptionContract | null;
@@ -99,12 +100,14 @@ export interface PreparedOrder {
 /** Read every live input the gate needs and judge the intent. Records the decision. */
 export async function prepare(intent: OrderIntent): Promise<PreparedOrder> {
   const s = store.settings();
+  const scope = store.accountScope(s);
+  if (intent.venue !== s.venue) throw new Error("Venue changed. Create a new order.");
   const policy = store.policy();
   const account = await readAccount().catch(() => null);
-  const day = store.day();
+  const day = store.day(scope);
   if (account?.equity != null && day.startEquity == null) {
     day.startEquity = account.equity;
-    store.saveDay(day);
+    store.saveDay(scope, day);
   }
   if (account?.equity != null) store.addSnapshot(account.equity, account.venue);
 
@@ -220,7 +223,7 @@ export async function prepare(intent: OrderIntent): Promise<PreparedOrder> {
 
   const decision = await decide(intent, ctx);
   await nativeLedger.append({ kind: "decision", decision });
-  return { decision, signal, contract, optionId };
+  return { scope, decision, signal, contract, optionId };
 }
 
 function equityArgs(i: OrderIntent, account: string): EquityOrderArgs {
@@ -273,6 +276,10 @@ export interface ExecutionResult {
  */
 export async function execute(p: PreparedOrder, opts: { override: boolean; by: "person" | "autopilot"; stop?: number | null; target?: number | null }): Promise<ExecutionResult> {
   const d = p.decision;
+  const scope = p.scope;
+  const current = store.settings();
+  if (scope !== store.accountScope(current) || d.intent.venue !== current.venue)
+    return { ok: false, message: "Account or venue changed. Create a new order." };
   if (d.verdict === "NO-GO") return { ok: false, message: "NO-GO: the gate blocks this order." };
   if (d.verdict === "HOLD" && !(opts.override && opts.by === "person")) return { ok: false, message: "HOLD: needs a person to override deliberately." };
   if (store.killSwitch()) return { ok: false, message: "Kill switch engaged." };
@@ -326,9 +333,9 @@ export async function execute(p: PreparedOrder, opts: { override: boolean; by: "
     result,
   });
   if (result.ok) {
-    const day = store.day();
+    const day = store.day(scope);
     day.trades += 1;
-    store.saveDay(day);
+    store.saveDay(scope, day);
     notify("NOSHTOCK", result.message).catch(() => undefined);
   }
   return result;
