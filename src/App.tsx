@@ -5,7 +5,9 @@ import { search } from "./lib/market/yahoo";
 import { store } from "./lib/settings";
 import { robinhood } from "./lib/broker/robinhood";
 import { autopilot } from "./lib/agent/autopilot";
-import { useTick } from "./components/ui";
+import { Scramble, fmt, tone, useAsync, useTick } from "./components/ui";
+import { getQuotes } from "./lib/market/yahoo";
+import Login from "./pages/Login";
 import Home from "./pages/Home";
 import Market from "./pages/Market";
 import SymbolPage from "./pages/Symbol";
@@ -33,18 +35,78 @@ export type Route =
 
 export type Nav = (r: Route) => void;
 
-const RAIL: { page: Route["page"]; label: string }[] = [
-  { page: "home", label: "Portfolio" },
+const NAV: { page: Route["page"]; label: string }[] = [
+  { page: "home", label: "Investing" },
   { page: "noshx", label: "Nosh X" },
-  { page: "market", label: "All stocks" },
+  { page: "market", label: "Markets" },
   { page: "options", label: "Options" },
   { page: "futures", label: "Futures" },
   { page: "crypto", label: "Crypto" },
-  { page: "transfers", label: "Transfers" },
   { page: "analyst", label: "Autopilot" },
   { page: "ledger", label: "Ledger" },
-  { page: "settings", label: "Settings" },
 ];
+
+const TAPE = ["SPY", "QQQ", "DIA", "IWM", "^VIX", "ES=F", "NQ=F", "CL=F", "GC=F", "^TNX", "DX-Y.NYB", "BTC-USD", "ETH-USD", "SOL-USD", "NVDA", "AAPL", "MSFT", "TSLA"];
+const TAPE_NAME: Record<string, string> = { "^VIX": "VIX", "ES=F": "S&P fut", "NQ=F": "NDX fut", "CL=F": "Crude", "GC=F": "Gold", "^TNX": "10Y", "DX-Y.NYB": "Dollar", "BTC-USD": "BTC", "ETH-USD": "ETH", "SOL-USD": "SOL" };
+
+/** A live quote tape that scrolls under the nav. Every number is a real quote, or "—". */
+function Tape({ go }: { go: Nav }) {
+  const q = useAsync(() => getQuotes(TAPE), [], 20_000);
+  const items = (k: number) => (
+    <span key={k} aria-hidden={k === 1}>
+      {TAPE.map((s) => {
+        const v = q.data?.[s];
+        const ok = v && !(v instanceof Error);
+        return (
+          <button key={s} className="tape-item" tabIndex={k ? -1 : 0} onClick={() => go({ page: "symbol", symbol: s })}>
+            <b>{TAPE_NAME[s] ?? s}</b> <span className="num">{ok ? fmt.num(v.price) : "—"}</span>{" "}
+            <span className={`num ${ok ? tone(v.changePct) : "faint"}`}>{ok ? `${v.changePct >= 0 ? "▲" : "▼"} ${fmt.pct(Math.abs(v.changePct), 2, false)}` : q.loading ? "…" : "unfilled"}</span>
+          </button>
+        );
+      })}
+    </span>
+  );
+  return (
+    <div className="marquee tape" aria-label="Live market tape">
+      <div className="marquee-track">{[0, 1].map(items)}</div>
+    </div>
+  );
+}
+
+function AccountMenu({ go, onLogout }: { go: Nav; onLogout: () => void }) {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const close = () => setOpen(false);
+    window.addEventListener("click", close);
+    return () => window.removeEventListener("click", close);
+  }, [open]);
+  const pick = (r: Route) => {
+    setOpen(false);
+    go(r);
+  };
+  return (
+    <div className="acct" onClick={(e) => e.stopPropagation()}>
+      <button className="navlink" aria-expanded={open} onClick={() => setOpen(!open)}>Account ▾</button>
+      {open && (
+        <div className="acct-menu">
+          <button onClick={() => pick({ page: "home" })}>Portfolio</button>
+          <button onClick={() => pick({ page: "transfers" })}>Transfers · ACH, debit, Apple Pay</button>
+          <button onClick={() => pick({ page: "settings" })}>Settings</button>
+          <hr />
+          <div className="acct-status">
+            <span>Robinhood</span>
+            <span className={robinhood.state === "connected" ? "v-GO" : "faint"}>{robinhood.state === "connected" ? "● connected" : `○ ${robinhood.state}`}</span>
+            <span>Autopilot</span>
+            <span className={autopilot.running() ? "v-GO" : "faint"}>{autopilot.busy() ? "◐ researching" : autopilot.running() ? "● scheduled" : "○ off"}</span>
+          </div>
+          <hr />
+          <button onClick={onLogout}>Log out</button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 function SearchBox({ go }: { go: Nav }) {
   const [q, setQ] = useState("");
@@ -133,9 +195,15 @@ async function windowAction(a: "min" | "max" | "close") {
 }
 
 export default function App() {
-  const [route, setRoute] = useState<Route>(isDesktop() ? { page: "home" } : { page: "noshx" });
+  const [route, setRoute] = useState<Route>({ page: "home" });
   const [settings, setSettings] = useState(store.settings());
   const [kill, setKill] = useState(store.killSwitch());
+  const [session, setSession] = useState(store.session());
+  useEffect(() => {
+    const f = () => setSession(store.session());
+    window.addEventListener("noshtock:session", f);
+    return () => window.removeEventListener("noshtock:session", f);
+  }, []);
   const subRh = useCallback((f: () => void) => robinhood.onChange(f) as () => void, []);
   const subAp = useCallback((f: () => void) => autopilot.onChange(f) as () => void, []);
   useTick(subRh);
@@ -192,56 +260,65 @@ export default function App() {
     }
   }, [route]);
 
+  const winbtns = isDesktop() && (
+    <div className="winbtns">
+      <button onClick={() => windowAction("min")} aria-label="Minimise">–</button>
+      <button onClick={() => windowAction("max")} aria-label="Maximise">□</button>
+      <button onClick={() => windowAction("close")} aria-label="Close">×</button>
+    </div>
+  );
+
+  if (!session) {
+    return (
+      <div className="app-login">
+        {isDesktop() && <div className="login-winbar" data-tauri-drag-region>{winbtns}</div>}
+        <Login />
+      </div>
+    );
+  }
+
+  const live = settings.venue === "robinhood";
   return (
     <div className="app">
-      <header className="titlebar" data-tauri-drag-region>
-        <div className="brand" data-tauri-drag-region>
-          NOSH<em>tock</em>
-        </div>
+      <header className="topnav" data-tauri-drag-region>
+        <button className="brand" onClick={() => setRoute({ page: "home" })} aria-label="NOSHTOCK home">
+          <span className="brand-mark" aria-hidden />
+          <span>NOSH<em>tock</em></span>
+        </button>
         <SearchBox go={setRoute} />
         <div className="drag" data-tauri-drag-region />
-        <span className="label">{settings.venue === "paper" ? "Paper venue" : "Robinhood"} · {settings.autonomy}</span>
+        <nav className="navlinks" aria-label="Desk">
+          {NAV.map((r) => (
+            <button key={r.page} className="navlink" aria-current={route.page === r.page ? "page" : undefined} onClick={() => setRoute({ page: r.page } as Route)}>
+              {r.label}
+              {r.page === "analyst" && pending > 0 && <span className="badge">{pending}</span>}
+            </button>
+          ))}
+          <AccountMenu go={setRoute} onLogout={() => store.setSession(null)} />
+        </nav>
+        <span className={`venue ${live ? "live" : ""}`} title={live ? "Orders go to Robinhood with real money" : "Simulated cash at live prices"}>
+          <span className="pulse" />
+          <Scramble text={live ? "LIVE" : "PAPER"} />
+        </span>
         <label className="switch kill" title="Kill switch: halts every order from the desk">
           <input type="checkbox" checked={kill} onChange={(e) => store.setKillSwitch(e.target.checked)} aria-label="Kill switch" />
-          <span className={kill ? "v-NO-GO" : "faint"}>{kill ? "HALTED" : "Kill switch"}</span>
+          <span className={kill ? "v-NO-GO" : "faint"}>{kill ? "HALTED" : "Kill"}</span>
         </label>
-        {isDesktop() && (
-          <div className="winbtns">
-            <button onClick={() => windowAction("min")} aria-label="Minimise">–</button>
-            <button onClick={() => windowAction("max")} aria-label="Maximise">□</button>
-            <button onClick={() => windowAction("close")} aria-label="Close">×</button>
-          </div>
-        )}
+        {winbtns}
       </header>
-      <nav className="rail" aria-label="Desk">
-        {RAIL.map((r) => (
-          <button key={r.page} aria-current={route.page === r.page ? "page" : undefined} onClick={() => setRoute({ page: r.page } as Route)}>
-            {r.label}
-            {r.page === "analyst" && pending > 0 && <span className="num v-HOLD">{pending}</span>}
-          </button>
-        ))}
-        <div className="foot">
-          <div className="label">Robinhood</div>
-          <div className={robinhood.state === "connected" ? "v-GO" : "faint"} style={{ fontSize: 12 }}>
-            {robinhood.state === "connected" ? "● connected" : robinhood.state === "error" ? "● error" : `○ ${robinhood.state}`}
-          </div>
-          <div className="label" style={{ marginTop: 6 }}>Autopilot</div>
-          <div className={autopilot.running() ? "v-GO" : "faint"} style={{ fontSize: 12 }}>
-            {autopilot.busy() ? "◐ researching" : autopilot.running() ? "● scheduled" : "○ off"}
-          </div>
-        </div>
-      </nav>
+      <Tape go={setRoute} />
       <main className="main">
-        {!isDesktop() && (
-          <div className="card faint" style={{ marginBottom: 20, fontSize: 13 }}>
-            Web preview. Market data, the ledger, Robinhood and auto-trading run in the NOSHTOCK desktop app; here, sources the browser can't reach show as unfilled, never as made-up numbers.{" "}
-            {isHostedPreview() ? "Nosh X chat works here on your Claude account with live web search." : "Nosh X chat needs the desktop app or the claude.ai preview, which run it on your Claude account."}{" "}
-            <a href="https://github.com/Ignosha/NOSHTOCK/actions/workflows/build.yml" target="_blank" rel="noreferrer">Download the desktop app</a>
-          </div>
-        )}
-        {page}
+        <div className="page-in" key={route.page + ("symbol" in route ? route.symbol ?? "" : "")}>
+          {!isDesktop() && (
+            <div className="note" style={{ marginBottom: 20, fontSize: 13 }}>
+              Web preview. Market data the browser isn't allowed to reach, the ledger, Robinhood and auto-trading run in the NOSHTOCK desktop app; here, what can't be read shows as unfilled, never as made-up numbers.{" "}
+              {isHostedPreview() ? "Nosh X chat works here on your Claude account with live web search." : "Nosh X chat needs the desktop app or the claude.ai preview."}{" "}
+              <a href="https://github.com/Ignosha/NOSHTOCK/actions/workflows/build.yml" target="_blank" rel="noreferrer">Download the desktop app</a>
+            </div>
+          )}
+          {page}
+        </div>
       </main>
     </div>
   );
 }
-

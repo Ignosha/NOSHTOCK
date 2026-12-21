@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import type { RuleResult, Verdict } from "../lib/gate/gate";
 
 export const fmt = {
@@ -150,4 +150,65 @@ export function ScoreBar({ score }: { score: number | null }) {
       <span style={{ left: score >= 0 ? "50%" : `${50 - w}%`, width: `${w}%`, background: score >= 0 ? "var(--up)" : "var(--down)" }} />
     </div>
   );
+}
+
+/* ── motion text ─────────────────────────────────────────────────────────
+ * Rolling digits and staggered reveals. Pure CSS transforms, so they stay
+ * cheap, and the reduced-motion rule in styles.css turns them off.
+ */
+
+/** A number whose digits roll like an odometer when the value changes. */
+export function Roll({ text, className = "" }: { text: string; className?: string }) {
+  return (
+    <span className={`roll ${className}`} aria-label={text}>
+      {[...text].map((ch, i) => {
+        const d = ch.charCodeAt(0) - 48;
+        if (d < 0 || d > 9) return <span key={`${i}${ch}`} className="roll-sym" aria-hidden>{ch}</span>;
+        return (
+          <span key={i} className="roll-col" aria-hidden>
+            <span className="roll-size">{ch}</span>
+            <span className="roll-track" style={{ transform: `translateY(${-d * 10}%)`, transitionDelay: `${(text.length - i) * 18}ms` }}>
+              {"0123456789".split("").map((n) => (
+                <span key={n}>{n}</span>
+              ))}
+            </span>
+          </span>
+        );
+      })}
+    </span>
+  );
+}
+
+/** Words that rise into place one after another. */
+export function Reveal({ text, as: Tag = "span", className = "", delay = 0, step = 55 }: { text: string; as?: "span" | "h1" | "h2" | "div" | "p"; className?: string; delay?: number; step?: number }) {
+  const words = text.split(" ");
+  return (
+    <Tag className={`reveal ${className}`} aria-label={text}>
+      {words.map((w, i) => (
+        <Fragment key={`${text}-${i}`}>
+          <span className="reveal-w" aria-hidden>
+            <span style={{ animationDelay: `${delay + i * step}ms` }}>{w}</span>
+          </span>
+          {i < words.length - 1 ? " " : null}
+        </Fragment>
+      ))}
+    </Tag>
+  );
+}
+
+/** Letters that scramble through glyphs before settling: for labels that just changed. */
+export function Scramble({ text, className = "" }: { text: string; className?: string }) {
+  const [out, setOut] = useState(text);
+  useEffect(() => {
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return setOut(text);
+    const glyphs = "▁▂▃▄▅▆▇█◐◑◒◓01";
+    let frame = 0;
+    const id = setInterval(() => {
+      frame++;
+      setOut([...text].map((c, i) => (c === " " || i < frame / 2 ? c : glyphs[(i + frame) % glyphs.length])).join(""));
+      if (frame / 2 > text.length) clearInterval(id);
+    }, 28);
+    return () => clearInterval(id);
+  }, [text]);
+  return <span className={className} aria-label={text}>{out}</span>;
 }

@@ -52,7 +52,11 @@ const K = {
   kill: "noshtock.killSwitch",
   day: "noshtock.day",
   snapshots: "noshtock.equitySnapshots",
+  session: "noshtock.session",
 };
+
+/** How the person entered the desk. Robinhood sign-in happens on Robinhood's own page (OAuth); the desk never sees a password. */
+export type Session = { via: "robinhood" | "paper"; at: number } | null;
 
 function read<T>(key: string, fallback: T): T {
   try {
@@ -64,6 +68,18 @@ function read<T>(key: string, fallback: T): T {
 }
 
 export const store = {
+  session(): Session {
+    try {
+      return JSON.parse(localStorage.getItem(K.session) ?? "null");
+    } catch {
+      return null;
+    }
+  },
+  setSession(s: Session) {
+    if (s) localStorage.setItem(K.session, JSON.stringify(s));
+    else localStorage.removeItem(K.session);
+    window.dispatchEvent(new Event("noshtock:session"));
+  },
   settings: (): Settings => read(K.settings, DEFAULT_SETTINGS),
   saveSettings(s: Settings) {
     localStorage.setItem(K.settings, JSON.stringify(s));

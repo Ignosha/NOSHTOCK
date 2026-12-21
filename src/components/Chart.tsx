@@ -69,8 +69,13 @@ export function LineChart({
     onHover?.(points[k]);
   }
 
+  const gid = `g${Math.round(first * 1000) % 99991}${points.length}`;
+  const lastX = (geo.x(points.length - 1) / W) * 100;
+  const lastY = (geo.y(last) / H) * 100;
+  const area = `${geo.d}L${geo.x(points.length - 1).toFixed(1)},${H - pad.b}L${geo.x(0).toFixed(1)},${H - pad.b}Z`;
+
   return (
-    <div className="chart-wrap">
+    <div className="chart-wrap" style={{ height: H }}>
       {hp && (
         <div className="chart-tip" style={{ left: `${(geo.x(hover!) / W) * 100}%` }}>
           {intraday ? new Date(hp.t).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }) : new Date(hp.t).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}
@@ -90,21 +95,28 @@ export function LineChart({
         role="img"
         aria-label={`Price line from ${fmt.num(points[0].v)} to ${fmt.num(last)}`}
       >
+        <defs>
+          <linearGradient id={gid} x1="0" x2="0" y1="0" y2="1">
+            <stop offset="0%" stopColor={stroke} stopOpacity={0.28} />
+            <stop offset="100%" stopColor={stroke} stopOpacity={0} />
+          </linearGradient>
+        </defs>
         {baseline != null && <line x1={0} x2={W - pad.r} y1={geo.y(baseline)} y2={geo.y(baseline)} stroke="var(--faint)" strokeDasharray="2 5" strokeWidth={1} vectorEffect="non-scaling-stroke" />}
         {geo.ticks.map((v, i) => (
           <text key={i} x={W - 4} y={geo.y(v) + 4} textAnchor="end" fontSize={11} fill="var(--faint)" fontFamily="var(--font-mono)" style={{ fontVariantNumeric: "tabular-nums" }}>
             {v >= 1000 ? fmt.compact(v) : v.toFixed(2)}
           </text>
         ))}
+        <path key={`a${geo.d.length}${first}`} className="chart-area" d={area} fill={`url(#${gid})`} />
         {geo.d2 && <path d={geo.d2} fill="none" stroke="var(--faint)" strokeWidth={1.25} strokeDasharray="4 4" vectorEffect="non-scaling-stroke" />}
-        <path d={geo.d} fill="none" stroke={stroke} strokeWidth={2} vectorEffect="non-scaling-stroke" strokeLinejoin="round" />
-        {hp && (
-          <>
-            <line x1={geo.x(hover!)} x2={geo.x(hover!)} y1={pad.t} y2={H - pad.b} stroke="var(--faint)" strokeWidth={1} vectorEffect="non-scaling-stroke" />
-            <circle cx={geo.x(hover!)} cy={geo.y(hp.v)} r={4} fill={stroke} />
-          </>
-        )}
+        <path key={`l${geo.d.length}${first}`} className="chart-line" pathLength={1} d={geo.d} fill="none" stroke={stroke} strokeWidth={2.25} vectorEffect="non-scaling-stroke" strokeLinejoin="round" style={{ filter: `drop-shadow(0 0 6px ${stroke})` }} />
+        {hp && <line x1={geo.x(hover!)} x2={geo.x(hover!)} y1={pad.t} y2={H - pad.b} stroke="var(--faint)" strokeWidth={1} vectorEffect="non-scaling-stroke" />}
       </svg>
+      {hp ? (
+        <span className="chart-dot" style={{ left: `${(geo.x(hover!) / W) * 100}%`, top: `${(geo.y(hp.v) / H) * 100}%`, background: stroke }} />
+      ) : (
+        <span className="chart-dot live" style={{ left: `${lastX}%`, top: `${lastY}%`, background: stroke, color: stroke }} />
+      )}
     </div>
   );
 }
