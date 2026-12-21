@@ -17,7 +17,8 @@ import { netFetch } from "../http";
 import { claudeCli, secrets } from "../native";
 import type { Settings } from "../settings";
 
-export const ANTHROPIC_KEY = "anthropic.api_key";
+import { ANTHROPIC_KEY } from "./key";
+export { ANTHROPIC_KEY };
 
 export const ProposalSchema = z.object({
   proposals: z.array(

@@ -111,7 +111,8 @@ export const store = {
   },
   snapshots(): { t: number; equity: number; venue: Venue }[] {
     try {
-      return JSON.parse(localStorage.getItem(K.snapshots) ?? "[]");
+      const rows = JSON.parse(localStorage.getItem(K.snapshots) ?? "[]");
+      return Array.isArray(rows) ? rows.filter(r => r && Number.isFinite(r.t) && Number.isFinite(r.equity)) : [];
     } catch {
       return [];
     }

@@ -3,7 +3,7 @@ import type { Nav } from "../App";
 import { LineChart } from "../components/Chart";
 import { Fresh, RuleTable, ScoreBar, Section, Seg, Stamp, Unfilled, fmt, tone, useAsync } from "../components/ui";
 import { buildDossier, forAnalyst, type Dossier } from "../lib/agent/dossier";
-import { ask } from "../lib/agent/analyst";
+
 import { execute, prepare, readAccount, type PreparedOrder } from "../lib/desk";
 import { getSeries } from "../lib/market/yahoo";
 import { store } from "../lib/settings";
@@ -228,6 +228,7 @@ function AskAnalyst({ d }: { d: Dossier }) {
             setBusy(true);
             setA("");
             try {
+              const { ask } = await import("../lib/agent/analyst");
               setA(await ask(q, forAnalyst(d), store.settings()));
             } catch (e) {
               setA(`⚠ ${(e as Error).message}`);

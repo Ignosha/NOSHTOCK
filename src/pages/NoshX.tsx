@@ -3,7 +3,8 @@ import type { Nav } from "../App";
 import { Section, Stamp, Unfilled, fmt, tone, useAsync, useTick } from "../components/ui";
 import { autopilot, runCycle } from "../lib/agent/autopilot";
 import { isDesktop } from "../lib/native";
-import { isHostedPreview, noshx, onToolUse, type ChatTurn } from "../lib/noshx/agent";
+import { isHostedPreview } from "../lib/preview";
+import type { ChatTurn } from "../lib/noshx/agent";
 import { loadMemory, scorecard } from "../lib/noshx/memory";
 import { store } from "../lib/settings";
 
@@ -35,7 +36,8 @@ const TOOL_WORDS: Record<string, string> = {
 
 function loadLog(): ChatTurn[] {
   try {
-    return JSON.parse(localStorage.getItem(LOG_KEY) ?? "[]");
+    const rows = JSON.parse(localStorage.getItem(LOG_KEY) ?? "[]");
+    return Array.isArray(rows) ? rows.filter(r => r && typeof r.text === "string" && Array.isArray(r.sources ?? [])) : [];
   } catch {
     return [];
   }
@@ -52,11 +54,11 @@ export default function NoshX({ go }: { go: Nav }) {
   const mem = useAsync(() => (isDesktop() ? loadMemory(true) : Promise.reject(new Error("The track record is read from the ledger in the desktop app."))), [log.length]);
 
   useEffect(() => {
-    localStorage.setItem(LOG_KEY, JSON.stringify(log.slice(-120)));
+    try { localStorage.setItem(LOG_KEY, JSON.stringify(log.slice(-120))); }
+    catch { setErr("Chat history could not be saved locally."); }
     const el = logBox.current; // scroll the conversation only, never the page around it
     if (el) el.scrollTop = el.scrollHeight;
   }, [log, activity]);
-  useEffect(() => onToolUse((name) => setActivity((a) => [...a, TOOL_WORDS[name] ?? name].slice(-6))) as () => void, []);
 
   async function send(text: string) {
     const msg = text.trim();
@@ -66,12 +68,16 @@ export default function NoshX({ go }: { go: Nav }) {
     setActivity([]);
     setLog((l) => [...l, { role: "user", text: msg, at: Date.now() }]);
     setBusy(true);
+    let off: (() => void) | undefined;
     try {
+      const { noshx, onToolUse } = await import("../lib/noshx/agent");
+      off = onToolUse((name) => setActivity((a) => [...a, TOOL_WORDS[name] ?? name].slice(-6)));
       const turn = await noshx.send(msg);
       setLog((l) => [...l, turn]);
     } catch (e) {
       setErr((e as Error).message);
     } finally {
+      off?.();
       setBusy(false);
       setActivity([]);
     }
@@ -157,7 +163,7 @@ export default function NoshX({ go }: { go: Nav }) {
                 className="btn sm ghost"
                 disabled={busy}
                 onClick={() => {
-                  noshx.reset();
+                  void import("../lib/noshx/agent").then(({ noshx }) => noshx.reset()).catch(() => setErr("Could not reset the AI session."));
                   setLog([]);
                 }}
               >

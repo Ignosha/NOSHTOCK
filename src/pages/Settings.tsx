@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { Section, Seg, Unfilled, fmt, useTick } from "../components/ui";
-import { ANTHROPIC_KEY } from "../lib/agent/analyst";
+import { ANTHROPIC_KEY } from "../lib/agent/key";
 import { paper } from "../lib/broker/paper";
 import { robinhood, rhAccounts, ROBINHOOD_MCP_URL, type RhAccount } from "../lib/broker/robinhood";
 import { DEFAULT_POLICY, type Policy } from "../lib/gate/policy";
-import { isDesktop, secrets } from "../lib/native";
+import { isDesktop, openExternal, secrets } from "../lib/native";
 import { store, type Settings as S } from "../lib/settings";
 
 type Field = { k: keyof Policy; label: string; kind: "pct" | "usd" | "num" | "bool" | "list"; help?: string };
@@ -217,6 +217,7 @@ export default function Settings() {
   };
   const [wl, setWl] = useState(s.watchlist.join(", "));
   const [cash, setCash] = useState(String(paper.book().startingCash));
+  const [checkoutError, setCheckoutError] = useState("");
   const book = paper.book();
 
   return (
@@ -247,17 +248,23 @@ export default function Settings() {
 
       <Section title="Research plans" aside={<span className="faint">Pricing preview · USD per month</span>}>
         {[
-          ["Starter", "Market watchlists and paper trading", 49],
-          ["Pro", "Nosh X research and backtesting", 149],
-          ["Elite", "Options analysis and portfolio risk", 349],
-          ["Quant", "Market sweeps and decision history", 799],
-        ].map(([name, focus, price]) => (
+          ["Starter", "Market watchlists and paper trading", 49, "https://buy.stripe.com/test_bJe4gzfGogidbFA7GGes000"],
+          ["Pro", "Nosh X research and backtesting", 149, "https://buy.stripe.com/test_7sYcN565O2rn6lggdces003"],
+          ["Elite", "Options analysis and portfolio risk", 349, "https://buy.stripe.com/test_eVqeVdam4fe99xs8KKes001"],
+          ["Quant", "Market sweeps and decision history", 799, "https://buy.stripe.com/test_14A28r3XG8PL10W6CCes002"],
+        ].map(([name, focus, price, link]) => (
           <div className="spread" key={name} style={{ padding: "12px 0", gap: 16 }}>
             <div><strong>{name}</strong><div className="faint">{focus}</div></div>
-            <strong className="num">${price}</strong>
+            <div className="row"><strong className="num">${price}</strong>
+              <button className="btn sm" onClick={() => {
+                setCheckoutError("");
+                openExternal(String(link)).catch(() => setCheckoutError("Could not open Stripe in your browser."));
+              }}>Test checkout ↗</button>
+            </div>
           </div>
         ))}
-        <p className="faint">Proposed plans only. No charges or feature restrictions. AI provider fees are separate.</p>
+        <p className="faint">Stripe sandbox only. Select Apple Pay in the browser if offered on your device. No real charges, subscriptions or brokerage deposits.</p>
+        {checkoutError && <p role="alert">{checkoutError}</p>}
       </Section>
       <Section title="Data & universe">
         <div className="stack">

@@ -1,4 +1,4 @@
-import { Component, type ReactNode, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Component, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isDesktop } from "./lib/native";
 import { isHostedPreview } from "./lib/preview";
 import { search } from "./lib/market/yahoo";
@@ -8,17 +8,17 @@ import { autopilot } from "./lib/agent/autopilot";
 import { Scramble, fmt, tone, useAsync, useTick } from "./components/ui";
 import { getQuotes } from "./lib/market/yahoo";
 import Login from "./pages/Login";
-const Home = lazy(() => import("./pages/Home"));
-const Market = lazy(() => import("./pages/Market"));
-const SymbolPage = lazy(() => import("./pages/Symbol"));
-const Options = lazy(() => import("./pages/Options"));
-const Futures = lazy(() => import("./pages/Futures"));
-const Crypto = lazy(() => import("./pages/Crypto"));
-const Transfers = lazy(() => import("./pages/Transfers"));
-const Analyst = lazy(() => import("./pages/Analyst"));
-const NoshX = lazy(() => import("./pages/NoshX"));
-const Ledger = lazy(() => import("./pages/Ledger"));
-const Settings = lazy(() => import("./pages/Settings"));
+import Home from "./pages/Home";
+import Market from "./pages/Market";
+import SymbolPage from "./pages/Symbol";
+import Options from "./pages/Options";
+import Futures from "./pages/Futures";
+import Crypto from "./pages/Crypto";
+import Transfers from "./pages/Transfers";
+import Analyst from "./pages/Analyst";
+import NoshX from "./pages/NoshX";
+import Ledger from "./pages/Ledger";
+import Settings from "./pages/Settings";
 
 export type Route =
   | { page: "home" }
@@ -91,7 +91,7 @@ function AccountMenu({ go, onLogout }: { go: Nav; onLogout: () => void }) {
       {open && (
         <div className="acct-menu">
           <button onClick={() => pick({ page: "home" })}>Portfolio</button>
-          <button onClick={() => pick({ page: "transfers" })}>Transfers · ACH, debit, Apple Pay</button>
+          <button onClick={() => pick({ page: "transfers" })}>Transfers · Robinhood</button>
           <button onClick={() => pick({ page: "settings" })}>Settings</button>
           <hr />
           <div className="acct-status">
@@ -195,14 +195,18 @@ async function windowAction(a: "min" | "max" | "close") {
 }
 
 // Keep navigation and the kill switch available if a route chunk fails.
-class WorkspaceBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
-  state = { failed: false };
-  static getDerivedStateFromError() { return { failed: true }; }
+class WorkspaceBoundary extends Component<{ children: ReactNode; screen: string }, { failed: boolean; reason: string }> {
+  state = { failed: false, reason: "" };
+  static getDerivedStateFromError(error: unknown) {
+    const reason = error instanceof Error ? error.message : "Unexpected rendering error";
+    return { failed: true, reason: reason.replace(/https?:\/\/\S+/g, "[URL]").slice(0, 180) };
+  }
   render() {
     if (!this.state.failed) return this.props.children;
     return (
       <section className="note" role="alert">
-        <p>This screen could not open. Try another tab or reload the desk.</p>
+        <p>Couldn’t open {this.props.screen}. {this.state.reason}</p>
+        <button className="btn sm" onClick={() => this.setState({ failed: false, reason: "" })}>Retry screen</button>
         <button className="btn sm" onClick={() => window.location.reload()}>Reload desk</button>
       </section>
     );
@@ -275,7 +279,7 @@ export default function App() {
       case "settings":
         return <Settings />;
     }
-  }, [route]);
+  }, [route, settings.venue, settings.rhAccount, settings.rhRhsAccount, robinhood.state]);
 
   const winbtns = isDesktop() && (
     <div className="winbtns">
@@ -333,8 +337,8 @@ export default function App() {
               <a href="https://github.com/Ignosha/NOSHTOCK/actions/workflows/build.yml" target="_blank" rel="noreferrer">Download the desktop app</a>
             </div>
           )}
-          <WorkspaceBoundary>
-            <Suspense fallback={<div role="status" className="faint">Opening workspace…</div>}>{page}</Suspense>
+          <WorkspaceBoundary screen={route.page}>
+            {page}
           </WorkspaceBoundary>
         </div>
       </main>

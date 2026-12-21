@@ -5,7 +5,7 @@ import { robinhood, rhPortfolio } from "../lib/broker/robinhood";
 import { nativeLedger, openExternal } from "../lib/native";
 import { store } from "../lib/settings";
 
-/** Robinhood's own transfer screen: bank (ACH), debit card and Apple Pay deposits happen there. */
+// Funding stays with the broker.
 const RH_TRANSFERS = "https://robinhood.com/account/transfers";
 
 export default function Transfers() {
@@ -61,8 +61,15 @@ function LiveFunding({ active }: { active: boolean }) {
       <div className="stack" style={{ gap: 8 }}>
         <button className="btn buy" onClick={() => openExternal(RH_TRANSFERS)}>Deposit or withdraw at Robinhood →</button>
         <p className="faint" style={{ fontSize: 12 }}>
-          Deposits by bank transfer (ACH), debit card and Apple Pay are made in Robinhood's own app or website, where Robinhood offers them for your account. Robinhood's agent connection has no money-movement tools, so this desk can't start a
-          transfer, and it never sees your bank, card or Apple Pay details. A deposit you make shows up above as pending, then as cash and buying power.
+          Robinhood handles deposits and withdrawals. Check the available bank and debit card options there.
+        </p>
+        <h3 className="h3">Apple Pay and Apple Cash</h3>
+        <p className="faint">
+          Direct Apple Pay deposits aren’t available in NOSHTOCK. If you have Apple Cash, transfer it to your bank in Wallet first. Once it arrives, use that linked bank in Robinhood. Check the destination account before confirming.
+        </p>
+        <button className="btn sm ghost" onClick={() => openExternal("https://support.apple.com/en-us/120401")}>Apple Cash transfer instructions ↗</button>
+        <p className="faint" style={{ fontSize: 12 }}>
+          Subscription checkout is separate and cannot fund your portfolio.
         </p>
       </div>
     </section>
