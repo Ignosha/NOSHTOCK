@@ -132,7 +132,7 @@ async function windowAction(a: "min" | "max" | "close") {
 }
 
 export default function App() {
-  const [route, setRoute] = useState<Route>({ page: "home" });
+  const [route, setRoute] = useState<Route>(isDesktop() ? { page: "home" } : { page: "noshx" });
   const [settings, setSettings] = useState(store.settings());
   const [kill, setKill] = useState(store.killSwitch());
   const subRh = useCallback((f: () => void) => robinhood.onChange(f) as () => void, []);
@@ -230,7 +230,15 @@ export default function App() {
           </div>
         </div>
       </nav>
-      <main className="main">{page}</main>
+      <main className="main">
+        {!isDesktop() && (
+          <div className="card faint" style={{ marginBottom: 20, fontSize: 13 }}>
+            Web preview. Market data, the ledger, Robinhood and auto-trading run in the NOSHTOCK desktop app; here sources the browser can't reach show as unfilled, never as made-up numbers. Nosh X chat works here on your Claude account with live web search.{" "}
+            <a href="https://github.com/Ignosha/NOSHTOCK/actions/workflows/build.yml" target="_blank" rel="noreferrer">Download the desktop app</a>
+          </div>
+        )}
+        {page}
+      </main>
     </div>
   );
 }

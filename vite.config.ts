@@ -3,6 +3,8 @@ import react from "@vitejs/plugin-react";
 
 // Tauri expects a fixed dev port and no screen clearing.
 export default defineConfig({
+  // Relative asset paths: the same build runs in Tauri and as a hosted preview.
+  base: "./",
   plugins: [react()],
   clearScreen: false,
   server: { port: 1430, strictPort: true },

@@ -3,7 +3,7 @@ import type { Nav } from "../App";
 import { Section, Stamp, Unfilled, fmt, tone, useAsync, useTick } from "../components/ui";
 import { autopilot, runCycle } from "../lib/agent/autopilot";
 import { isDesktop } from "../lib/native";
-import { noshx, onToolUse, type ChatTurn } from "../lib/noshx/agent";
+import { isHostedPreview, noshx, onToolUse, type ChatTurn } from "../lib/noshx/agent";
 import { loadMemory, scorecard } from "../lib/noshx/memory";
 import { store } from "../lib/settings";
 
@@ -48,12 +48,13 @@ export default function NoshX({ go }: { go: Nav }) {
   const [busy, setBusy] = useState(false);
   const [activity, setActivity] = useState<string[]>([]);
   const [err, setErr] = useState("");
-  const end = useRef<HTMLDivElement>(null);
+  const logBox = useRef<HTMLDivElement>(null);
   const mem = useAsync(() => (isDesktop() ? loadMemory(true) : Promise.reject(new Error("The track record is read from the ledger in the desktop app."))), [log.length]);
 
   useEffect(() => {
     localStorage.setItem(LOG_KEY, JSON.stringify(log.slice(-120)));
-    end.current?.scrollIntoView({ behavior: "smooth" });
+    const el = logBox.current; // scroll the conversation only, never the page around it
+    if (el) el.scrollTop = el.scrollHeight;
   }, [log, activity]);
   useEffect(() => onToolUse((name) => setActivity((a) => [...a, TOOL_WORDS[name] ?? name].slice(-6))) as () => void, []);
 
@@ -88,7 +89,7 @@ export default function NoshX({ go }: { go: Nav }) {
           </p>
         </div>
         <div className="stack" style={{ gap: 6, alignItems: "flex-end" }}>
-          <span className="faint">{s.engine === "cli" ? "On your Claude account" : "On your API key"} · <button className="btn sm ghost" onClick={() => go({ page: "settings" })}>change</button></span>
+          <span className="faint">{isHostedPreview() ? "On your Claude account · web preview" : <>{s.engine === "cli" ? "On your Claude account" : "On your API key"} · <button className="btn sm ghost" onClick={() => go({ page: "settings" })}>change</button></>}</span>
           {s.venue === "paper" ? <span className="chip up">Paper · simulated cash</span> : <span className="chip down">Live · Robinhood · real money</span>}
           <span className="faint">autonomy: {s.autonomy}</span>
         </div>
@@ -96,7 +97,7 @@ export default function NoshX({ go }: { go: Nav }) {
 
       <div className="nx">
         <div className="stack" style={{ gap: 12 }}>
-          <div className="nx-log">
+          <div className="nx-log" ref={logBox}>
             {!log.length && (
               <div className="faint" style={{ padding: "24px 0" }}>
                 Ask about any stock, coin, option or your account. Nosh X checks live data before it answers, and anything it wants to buy or sell goes to the gate.
@@ -106,6 +107,16 @@ export default function NoshX({ go }: { go: Nav }) {
               <div key={i} className={`nx-turn ${t.role}`}>
                 {t.role === "noshx" && <div className="nx-who">Nosh X{t.meta ? ` · ${t.meta}` : ""}</div>}
                 {t.text}
+                {t.sources && t.sources.length > 0 && (
+                  <div className="faint" style={{ fontSize: 12, marginTop: 8 }}>
+                    Sources:{" "}
+                    {t.sources.slice(0, 8).map((x, j) => (
+                      <a key={j} href={x.url} target="_blank" rel="noreferrer" style={{ marginRight: 10 }}>
+                        {x.title || new URL(x.url).hostname}
+                      </a>
+                    ))}
+                  </div>
+                )}
               </div>
             ))}
             {busy && (
@@ -114,7 +125,6 @@ export default function NoshX({ go }: { go: Nav }) {
                 <span className="faint">{activity.length ? activity.map((a, i) => <div key={i}>· {a}</div>) : "thinking…"}</span>
               </div>
             )}
-            <div ref={end} />
           </div>
           {err && <Unfilled why={err} />}
           {!log.length && (
@@ -158,7 +168,13 @@ export default function NoshX({ go }: { go: Nav }) {
         </div>
 
         <aside className="stack" style={{ gap: 20 }}>
-          <AutoTrade go={go} />
+          {isHostedPreview() ? (
+            <Section title="Auto-trading">
+              <div className="faint">Auto-trading runs in the desktop app, where Nosh X has the desk tools, the gate, the ledger and your broker. In this preview, chat with it: answers use live web search with sources.</div>
+            </Section>
+          ) : (
+            <AutoTrade go={go} />
+          )}
           <Section title="Track record" aside={<button className="btn sm ghost" disabled={busy} onClick={() => send("Review your track record and save any lessons the record supports.")}>Review</button>}>
             {mem.error && <div className="faint">{mem.error}</div>}
             {mem.loading && !mem.data && <div className="faint">Measuring from the ledger…</div>}

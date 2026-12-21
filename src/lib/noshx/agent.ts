@@ -13,7 +13,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import { ANTHROPIC_KEY } from "../agent/analyst";
 import { netFetch } from "../http";
-import { bridge, claudeAgent, secrets, type BridgeInfo } from "../native";
+import { bridge, claudeAgent, isDesktop, secrets, type BridgeInfo } from "../native";
 import { store } from "../settings";
 import { loadMemory, memoryBrief } from "./memory";
 import { DESK_TOOLS, mcpTools, runTool } from "./tools";
@@ -48,6 +48,42 @@ export interface ChatTurn {
   text: string;
   at: number;
   meta?: string;
+  sources?: { url: string; title: string }[];
+}
+
+// ── engine: hosted preview on claude.ai (the viewer's own Claude) ──────────
+
+type Sample = ((input: unknown, opts?: any) => Promise<{ text: string; truncated?: boolean; sources?: { url: string; title: string }[] }>) & {
+  limits: () => Promise<{ webSearch?: boolean }>;
+};
+
+/** True when this build runs as a claude.ai page rather than the desktop app. */
+export function isHostedPreview(): boolean {
+  return !isDesktop() && typeof window !== "undefined" && typeof (window as any).claude?.use === "function";
+}
+
+let previewHistory: { role: "user" | "assistant"; content: string }[] = [];
+
+const PREVIEW_NOTE = `You are running in the NOSHTOCK web preview on claude.ai. Here you have web search but not the desk tools, the gate, the ledger or the broker. So: get every current number (prices, levels, news) from web search and cite it; never state a price from memory. You cannot place or queue orders here; when the person wants to trade, give your analysis and say the desktop app's Nosh X runs it through the gate.`;
+
+async function chatPreview(message: string): Promise<{ text: string; meta: string; sources: { url: string; title: string }[] }> {
+  const sample: Sample | null = await (window as any).claude.use("sample");
+  if (!sample) throw new Error("This preview can't reach Claude. Open it on claude.ai and allow Claude when asked.");
+  const s = store.settings();
+  const first = `${NOSHX_PERSONA}\n\n${PREVIEW_NOTE}\n\nDesk state: venue ${s.venue === "paper" ? "Paper (simulated cash)" : "Live (Robinhood)"}; today ${new Date().toDateString()}.\n\nThe person says:\n${message}`;
+  const input = previewHistory.length ? [...previewHistory, { role: "user" as const, content: message }] : [{ role: "user" as const, content: first }];
+  const limits = await sample.limits().catch(() => ({ webSearch: false }));
+  let r;
+  try {
+    r = await sample(input, { webSearch: !!limits.webSearch, cache: false, modelTier: "default" });
+  } catch (e: any) {
+    if (e?.code === "not_granted") throw new Error("Claude access was not allowed for this page.");
+    if (e?.code === "rate_limited") throw new Error("Your Claude usage limit is reached for now; try again later.");
+    throw new Error(e?.message ?? String(e));
+  }
+  previewHistory = [...input, { role: "assistant" as const, content: r.text }].slice(-30);
+  const sources = (r.sources ?? []).filter((x) => /^https?:\/\//.test(x.url));
+  return { text: r.text, meta: `your Claude account · web preview${limits.webSearch ? " · web search" : ""}`, sources };
 }
 
 // ── engine: your Claude account (Claude Code + MCP bridge) ─────────────────
@@ -159,6 +195,10 @@ async function chatApi(message: string, fresh = false): Promise<{ text: string; 
 
 export const noshx = {
   async send(message: string): Promise<ChatTurn> {
+    if (isHostedPreview()) {
+      const p = await chatPreview(message);
+      return { role: "noshx", text: p.text, at: Date.now(), meta: p.meta, sources: p.sources };
+    }
     const s = store.settings();
     const r = s.engine === "cli" ? await chatAccount(message) : await chatApi(message);
     return { role: "noshx", text: r.text, at: Date.now(), meta: r.meta };
@@ -181,6 +221,7 @@ export const noshx = {
     return s.engine === "cli" ? chatAccount(prompt, true) : chatApi(prompt, true);
   },
   reset() {
+    previewHistory = [];
     localStorage.removeItem(SESSION_KEY);
     apiHistory = [];
   },
