@@ -46,14 +46,14 @@ export interface IssuerReading {
 
 let tickerCache: TickerMap | null = null;
 
-function headers(contact: string) {
+export function headers(contact: string) {
   return { "User-Agent": `NOSHTOCK desktop research ${contact}` };
 }
 
-async function cikFor(ticker: string, contact: string): Promise<{ cik: string; title: string }> {
+export async function cikFor(ticker: string, contact: string): Promise<{ cik: string; title: string }> {
   if (!tickerCache) tickerCache = await getJson<TickerMap>(SOURCE, "https://www.sec.gov/files/company_tickers.json", headers(contact));
   const t = ticker.toUpperCase().replace("-", ".");
-  const hit = Object.values(tickerCache).find((x) => x.ticker.toUpperCase() === t);
+  const hit = Object.values(tickerCache).find((x) => x.ticker.toUpperCase().replace("-", ".") === t);
   if (!hit) throw new SourceError(SOURCE, `${ticker} is not an SEC registrant (ETF, fund or foreign issuer?)`);
   return { cik: String(hit.cik_str).padStart(10, "0"), title: hit.title };
 }

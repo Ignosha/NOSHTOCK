@@ -1,3 +1,4 @@
+import WhaleWatch from "../components/WhaleWatch";
 import { useCallback, useMemo, useState } from "react";
 import type { Nav } from "../App";
 import { Seg, Unfilled, fmt, tone, useAsync, useTick } from "../components/ui";
@@ -64,6 +65,7 @@ export default function Market({ go }: { go: Nav }) {
         Every US-listed stock and ETF from the official Nasdaq Trader symbol directory, scored by the desk's factor model in a full-market sweep. The autopilot researches the best-ranked liquid names from here.
       </p>
 
+      <WhaleWatch/>
       <div className="card spread" style={{ marginBottom: 20 }}>
         <div>
           <div className="label">Market sweep</div>
