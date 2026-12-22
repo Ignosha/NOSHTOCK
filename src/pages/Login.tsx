@@ -27,7 +27,8 @@ export default function Login() {
   async function viaRobinhood() {
     setErr("");
     try {
-      await robinhood.connect();
+      if (robinhood.state !== "connected") await robinhood.connect();
+      store.saveSettings({ ...store.settings(), venue: "paper", autonomy: "observe", rhAccount: "", rhRhsAccount: "" });
       store.setSession({ via: "robinhood", at: Date.now() });
     } catch (e) {
       setErr((e as Error).message);

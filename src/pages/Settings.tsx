@@ -113,7 +113,15 @@ function RobinhoodPanel({ s, save }: { s: S; save: (x: Partial<S>) => void }) {
   const [accounts, setAccounts] = useState<RhAccount[] | null>(null);
   const [err, setErr] = useState("");
   useEffect(() => {
-    if (robinhood.state === "connected") robinhood.accounts().then((r) => setAccounts(rhAccounts(r)), (e) => setErr((e as Error).message));
+    let current = true;
+    setAccounts(null);
+    setErr("");
+    if (robinhood.state === "connected") {
+      robinhood.accounts().then(r => {
+        if (current) setAccounts(rhAccounts(r));
+      }).catch(e => { if (current) setErr(e.message); });
+    }
+    return () => { current = false; };
   }, [robinhood.state]);
   const mask = (a: string) => `••••${a.slice(-4)}`;
 
@@ -122,6 +130,7 @@ function RobinhoodPanel({ s, save }: { s: S; save: (x: Partial<S>) => void }) {
       <p className="muted">
         Connects the desk — not the analyst — to Robinhood's agentic Trading MCP with OAuth in your browser. Orders can only reach the account Robinhood marks as agentic; you create that account in Robinhood on desktop first. Futures orders are not available through it.
       </p>
+      <p>1. Sign in through Robinhood. 2. Select an eligible account below. 3. Open Account → Transfers to check buying power while staying on Paper. Switching Venue to Robinhood enables real orders.</p>
       <div className="row">
         <span className={robinhood.state === "connected" ? "v-GO" : robinhood.state === "error" ? "v-NO-GO" : "faint"}>{robinhood.state}</span>
         {robinhood.state !== "connected" ? (
@@ -137,6 +146,7 @@ function RobinhoodPanel({ s, save }: { s: S; save: (x: Partial<S>) => void }) {
         )}
       </div>
       {(err || robinhood.error) && <div className="note" style={{ marginTop: 10 }}>{err || robinhood.error}</div>}
+      {accounts && !accounts.some(a => a.agentic_allowed) && <p>No eligible trading account found. Check your MCP account in Robinhood. Paper trading remains available.</p>}
       {accounts && (
         <table className="t" style={{ marginTop: 12 }}>
           <thead><tr><th>Account</th><th>Type</th><th>Agentic</th><th></th></tr></thead>
@@ -147,7 +157,7 @@ function RobinhoodPanel({ s, save }: { s: S; save: (x: Partial<S>) => void }) {
                 <td>{a.type}</td>
                 <td className={a.agentic_allowed ? "v-GO" : "faint"}>{a.agentic_allowed ? "yes" : "read-only"}</td>
                 <td className="r">
-                  {a.agentic_allowed && (s.rhAccount === a.account_number ? <span className="v-GO">selected</span> : <button className="btn sm" onClick={() => save({ rhAccount: a.account_number, rhRhsAccount: a.rhs_account_number })}>Use for trading</button>)}
+                  {a.agentic_allowed && (s.rhAccount === a.account_number ? <span className="v-GO">selected</span> : <button className="btn sm" onClick={() => save({ rhAccount: a.account_number, rhRhsAccount: a.rhs_account_number, venue: "paper", autonomy: "observe" })}>Select account</button>)}
                 </td>
               </tr>
             ))}
@@ -225,6 +235,7 @@ export default function Settings() {
       <h1 className="page-title">Settings</h1>
       {!isDesktop() && <Unfilled why="keychain, ledger and broker features need the desktop app (npm run tauri:dev)" />}
 
+      <RobinhoodPanel s={s} save={save} />
       <Section title="Venue">
         <Seg value={s.venue} options={["paper", "robinhood"] as const} onChange={(v) => save({ venue: v })} />
         <p className="muted">
@@ -243,7 +254,7 @@ export default function Settings() {
       </Section>
 
       <EnginePanel s={s} save={save} />
-      <RobinhoodPanel s={s} save={save} />
+
       <PolicyEditor />
 
       <Section title="Research plans" aside={<span className="faint">Pricing preview · USD per month</span>}>

@@ -1,0 +1,10 @@
+{
+  "manifest_version":"0.3",
+  "name":"noshtock-connect",
+  "display_name":"NOSHTOCK Connect",
+  "version":"0.1.0",
+  "description":"Read-only US stock research with NOSHTOCK signals and historical comparisons. Sends symbols to Yahoo Finance.",
+  "author":{"name":"NOSHTOCK"},
+  "server":{"type":"node","entry_point":"server.cjs","mcp_config":{"command":"node","args":["${__dirname}/server.cjs"]}},
+  "tools":[{"name":"noshtock_research","description":"Review a stock and compare historical results."}]
+}

@@ -219,7 +219,11 @@ export default function App() {
   const [kill, setKill] = useState(store.killSwitch());
   const [session, setSession] = useState(store.session());
   useEffect(() => {
-    const f = () => setSession(store.session());
+    const f = () => {
+      const next = store.session();
+      setSession(next);
+      setRoute({ page: next?.via === "robinhood" ? "settings" : "home" });
+    };
     window.addEventListener("noshtock:session", f);
     return () => window.removeEventListener("noshtock:session", f);
   }, []);
