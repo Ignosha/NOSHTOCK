@@ -17,11 +17,12 @@ import { buildDossier, forAnalyst } from "./dossier";
 import type { Proposal } from "./analyst";
 import { loadMemory, memoryBrief } from "../noshx/memory";
 import { sweep } from "./sweep";
-import { execute, prepare, readAccount, type PreparedOrder } from "../desk";
+import { execute, prepare, readAccount, type AccountView, type PreparedOrder } from "../desk";
 import { getChain, daysToExpiry } from "../market/cboe";
 import { getDaily, getQuote } from "../market/yahoo";
 import { atr as atrOf } from "../quant/indicators";
-import { computeSignal } from "../quant/signals";
+import { fitQuantity } from "../quant/fit";
+import { computeSignal, sizePosition } from "../quant/signals";
 import { nativeLedger } from "../native";
 import { paper } from "../broker/paper";
 import { store } from "../settings";
@@ -159,8 +160,12 @@ async function candidateSymbols(held: Set<string>): Promise<string[]> {
   return scored.filter((x) => x.score >= p.minCompositeScore).sort((a, b) => b.score - a.score).slice(0, s.maxResearchPerCycle).map((x) => x.sym);
 }
 
-async function proposalToIntent(pr: Proposal, equity: number | null, policy: Policy, dossierSizing: { shares: number; stop: number; target: number } | null): Promise<{ intent: OrderIntent; stop: number | null; target: number | null } | null> {
+/** Spendable money: broker buying power live, cash on paper. */
+const spendable = (a: AccountView) => (a.venue === "robinhood" ? a.detail?.buyingPower ?? null : a.cash);
+
+async function proposalToIntent(pr: Proposal, acct: AccountView, policy: Policy, dossierSizing: { shares: number; stop: number; target: number } | null): Promise<{ intent: OrderIntent; stop: number | null; target: number | null } | null> {
   if (pr.action !== "BUY" && pr.action !== "SELL") return null;
+  const equity = acct.equity;
   if (pr.instrument === "option" && pr.option) {
     const ch = await getChain(pr.symbol);
     const legs = ch.contracts.filter((c) => c.type === pr.option!.type && daysToExpiry(c.expiration) >= policy.minDte);
@@ -191,13 +196,16 @@ async function proposalToIntent(pr: Proposal, equity: number | null, policy: Pol
   if (pr.action === "SELL") return null; // analyst sells of held names arrive through the exit rules
   if (!dossierSizing) return null;
   const q = await getQuote(pr.symbol);
+  const crypto = /-USD$/.test(pr.symbol);
+  const quantity = fitQuantity({ quantity: dossierSizing.shares, price: q.price, equity, buyingPower: spendable(acct), policy, crypto });
+  if (quantity <= 0) return null;
   return {
     intent: {
       ...intentBase(pr.symbol),
       origin: "analyst",
-      instrument: /-USD$/.test(pr.symbol) ? "crypto" : "equity",
+      instrument: crypto ? "crypto" : "equity",
       side: "buy",
-      quantity: dossierSizing.shares,
+      quantity,
       orderType: "market",
       limitPrice: null,
       estPrice: q.price,
@@ -207,6 +215,51 @@ async function proposalToIntent(pr: Proposal, equity: number | null, policy: Pol
     stop: dossierSizing.stop,
     target: dossierSizing.target,
   };
+}
+
+/**
+ * The free driver: no AI and no usage. It buys names the quant model already
+ * rates LONG, through the same sizing, gate and autonomy as everything else.
+ */
+async function rulesCycle(symbols: string[], acct: AccountView, policy: Policy) {
+  const bench = await getDaily("SPY", "2y").then((d) => d.bars, () => undefined);
+  let cash = spendable(acct);
+  for (const symbol of symbols) {
+    try {
+      const [d, q] = await Promise.all([getDaily(symbol, "2y"), getQuote(symbol)]);
+      const sig = computeSignal(symbol, d.bars, bench);
+      if (sig.stance !== "LONG") {
+        say("info", `${symbol}: model is ${sig.stance} (${sig.composite ?? "unfilled"}), no buy.`);
+        continue;
+      }
+      const crypto = /-USD$/.test(symbol);
+      const sized = sig.atr && acct.equity
+        ? sizePosition({ ...policy, equity: acct.equity, price: q.price, atr: sig.atr, fractional: policy.allowFractional || crypto, unit: crypto ? 1e8 : 1e6 })
+        : null;
+      const quantity = sized ? fitQuantity({ quantity: sized.shares, price: q.price, equity: acct.equity, buyingPower: cash, policy, crypto }) : 0;
+      if (!sized || quantity <= 0) {
+        say("warn", `${symbol}: could not size an order (equity, buying power or price range missing or too small).`);
+        continue;
+      }
+      const prepared = await prepare({
+        ...intentBase(symbol),
+        origin: "rules",
+        instrument: crypto ? "crypto" : "equity",
+        side: "buy",
+        quantity,
+        orderType: "market",
+        limitPrice: null,
+        estPrice: q.price,
+        thesis: `Free rules: quant composite ${sig.composite} is LONG. No AI research was done.`,
+      });
+      const item: QueueItem = { id: prepared.decision.intent.id, createdAt: Date.now(), proposal: null, prepared, status: "pending", note: "", stop: sized.stop, target: sized.target };
+      await act(item);
+      if (item.status === "sent" && cash != null) cash = Math.max(0, cash - quantity * q.price);
+      say(item.status === "sent" ? "info" : "warn", `${symbol}: ${prepared.decision.verdict} · ${item.note}`);
+    } catch (e) {
+      say("warn", `${symbol}: ${(e as Error).message}`);
+    }
+  }
 }
 
 const TOOL_LOG: Record<string, string> = {
@@ -265,6 +318,10 @@ export async function runCycle(): Promise<void> {
       say("info", "No candidate clears the quant bar this cycle.");
       return;
     }
+    if (s.driver === "rules") {
+      await rulesCycle(symbols, acct, policy);
+      return;
+    }
     say("info", `Researching ${symbols.join(", ")}`);
     let bench;
     try {
@@ -289,7 +346,7 @@ export async function runCycle(): Promise<void> {
     for (const pr of res.proposals.proposals) {
       const dz = dossiers.find((d) => d.symbol.toUpperCase() === pr.symbol.toUpperCase());
       try {
-        const built = await proposalToIntent(pr, acct.equity, policy, dz?.sizing ?? null);
+        const built = await proposalToIntent(pr, acct, policy, dz?.sizing ?? null);
         if (!built) continue;
         const prepared = await prepare(built.intent);
         await act({ id: built.intent.id, createdAt: Date.now(), proposal: pr, prepared, status: "pending", note: "", stop: built.stop, target: built.target });
@@ -339,7 +396,7 @@ export async function submitProposal(pr: Proposal, quantity?: number): Promise<{
     };
   } else {
     const dz = await buildDossier(pr.symbol, { policy, equity: acct.equity, secContact: s.secContact, withOptions: pr.instrument === "option" });
-    built = await proposalToIntent(pr, acct.equity, policy, dz.sizing ?? null);
+    built = await proposalToIntent(pr, acct, policy, dz.sizing ?? null);
     if (built && quantity && quantity > 0 && quantity < built.intent.quantity) built.intent.quantity = quantity; // a person may size down, never up
   }
   if (!built) throw new Error("The desk could not size this proposal (no ATR sizing or no matching option contract).");

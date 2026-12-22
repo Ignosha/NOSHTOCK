@@ -5,7 +5,7 @@ import { netFetch } from "../lib/http";
 import { getQuotes } from "../lib/market/yahoo";
 import { paper } from "../lib/broker/paper";
 import { robinhood, rhPortfolio, rhAccounts, ROBINHOOD_MCP_URL, type RhAccount } from "../lib/broker/robinhood";
-import { DEFAULT_POLICY, type Policy } from "../lib/gate/policy";
+import { DEFAULT_POLICY, SMALL_ACCOUNT_LIMITS, type Policy } from "../lib/gate/policy";
 import { isDesktop, openExternal, secrets } from "../lib/native";
 import { store, type Settings as S } from "../lib/settings";
 
@@ -103,6 +103,7 @@ function PolicyEditor() {
       <div className="row" style={{ marginTop: 16 }}>
         <button className="btn primary" onClick={() => { const n = store.savePolicy(p); setP(n); setSaved(`Saved as v${n.version}`); }}>Save policy</button>
         <button className="btn ghost" onClick={() => setP({ ...DEFAULT_POLICY, version: p.version })}>Reset to defaults</button>
+        <button className="btn ghost" onClick={() => { setP({ ...p, ...SMALL_ACCOUNT_LIMITS }); setSaved("Small-account limits loaded: up to 25% per position, $5 per order, and new buys stop after a 10% down day. Review, then Save policy."); }}>Load small-account limits</button>
         <span className="faint">{saved}{p.allowOptions && "  ·  options enabled"}</span>
       </div>
     </Section>
@@ -264,9 +265,9 @@ function EnginePanel({ s, save }: { s: S; save: (x: Partial<S>) => void }) {
           <ol className="faint" style={{ margin: 0, paddingLeft: 18, fontSize: 13 }}>
             <li>Install Claude Code from claude.com/claude-code.</li>
             <li>Run <span className="mono">claude</span> once in a terminal and sign in with your Claude account.</li>
-            <li>Leave the path below empty if <span className="mono">claude</span> is on your PATH.</li>
+            <li>Leave the path below empty. The desk checks the usual install folders; set a path only if it still can't find <span className="mono">claude</span>.</li>
           </ol>
-          <label className="row"><span className="label" style={{ width: 120 }}>CLI path</span><input className="input" placeholder="claude (on PATH)" value={s.cliPath} onChange={(e) => save({ cliPath: e.target.value })} /></label>
+          <label className="row"><span className="label" style={{ width: 120 }}>CLI path</span><input className="input" placeholder="found automatically" value={s.cliPath} onChange={(e) => save({ cliPath: e.target.value })} /></label>
         </div>
       )}
     </Section>

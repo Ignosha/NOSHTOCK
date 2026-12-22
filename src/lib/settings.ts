@@ -22,8 +22,8 @@ export interface Settings {
   universe: "market" | "watchlist";
   minAdvDollars: number;
   sweepEtfs: boolean;
-  /** Who runs autopilot cycles: Nosh X as an agent with the desk tools, or the fixed research pipeline. */
-  driver: "noshx" | "pipeline";
+  /** Who runs autopilot cycles: Nosh X as an agent with the desk tools, the fixed research pipeline, or the free rules (no AI, no usage). */
+  driver: "noshx" | "pipeline" | "rules";
 }
 
 export const DEFAULT_SETTINGS: Settings = {

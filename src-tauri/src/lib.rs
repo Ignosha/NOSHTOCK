@@ -291,11 +291,32 @@ fn oauth_listen(app: AppHandle) -> Result<String, String> {
 
 // ───────────────────────────── Claude Code CLI ─────────────────────────────
 
+/// Apps opened from Finder or the Dock do not get the terminal's PATH, so an
+/// empty setting checks Claude Code's usual install folders first.
+fn claude_binary(setting: Option<String>) -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    find_claude(setting.as_deref().unwrap_or(""), &home, |p| std::path::Path::new(p).is_file())
+}
+
+fn find_claude(setting: &str, home: &str, exists: impl Fn(&str) -> bool) -> String {
+    let setting = setting.trim();
+    if let Some(rest) = setting.strip_prefix("~/") {
+        return format!("{home}/{rest}");
+    }
+    if !setting.is_empty() {
+        return setting.to_string();
+    }
+    [format!("{home}/.local/bin/claude"), "/opt/homebrew/bin/claude".into(), "/usr/local/bin/claude".into()]
+        .into_iter()
+        .find(|p| exists(p))
+        .unwrap_or_else(|| "claude".to_string())
+}
+
 /// Run `claude -p` headless with web research tools only. The CLI is given
 /// no broker tools: the analyst proposes, the gate decides, the desk executes.
 #[tauri::command]
 async fn claude_cli(prompt: String, binary: Option<String>) -> Result<String, String> {
-    let bin = binary.filter(|b| !b.trim().is_empty()).unwrap_or_else(|| "claude".to_string());
+    let bin = claude_binary(binary);
     tauri::async_runtime::spawn_blocking(move || {
         let out = std::process::Command::new(&bin)
             .arg("-p")
@@ -336,7 +357,7 @@ struct AgentRun {
 
 #[tauri::command]
 async fn claude_agent(run: AgentRun) -> Result<String, String> {
-    let bin = run.binary.clone().filter(|b| !b.trim().is_empty()).unwrap_or_else(|| "claude".to_string());
+    let bin = claude_binary(run.binary.clone());
     tauri::async_runtime::spawn_blocking(move || {
         let mut cmd = std::process::Command::new(&bin);
         cmd.arg("-p")
@@ -430,6 +451,14 @@ mod tests {
         let b = link_hash(0, 1, GENESIS, "{\"a\":2}");
         assert_ne!(a, b);
         assert_eq!(a.len(), 64);
+    }
+
+    #[test]
+    fn finds_claude_without_a_terminal_path() {
+        assert_eq!(find_claude("", "/Users/a", |p| p == "/Users/a/.local/bin/claude"), "/Users/a/.local/bin/claude");
+        assert_eq!(find_claude("", "/Users/a", |_| false), "claude");
+        assert_eq!(find_claude(" ~/bin/claude ", "/Users/a", |_| false), "/Users/a/bin/claude");
+        assert_eq!(find_claude("/opt/claude", "/Users/a", |_| true), "/opt/claude");
     }
 
     #[test]

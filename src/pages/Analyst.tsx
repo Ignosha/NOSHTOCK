@@ -2,8 +2,11 @@ import { observations } from "../lib/shadow";
 import { radar } from "../lib/newsRadar";
 import { useEffect, useCallback, useState } from "react";
 import type { Nav } from "../App";
-import { RuleTable, Seg, Stamp, fmt, useTick } from "../components/ui";
+import { RuleTable, Seg, Stamp, fmt, useAsync, useTick } from "../components/ui";
 import { autopilot, policySummary, runCycle } from "../lib/agent/autopilot";
+import { readiness } from "../lib/agent/readiness";
+import { robinhood } from "../lib/broker/robinhood";
+import { readAccount } from "../lib/desk";
 import { sweep } from "../lib/agent/sweep";
 import { store, type Autonomy } from "../lib/settings";
 
@@ -12,6 +15,35 @@ const MODE_COPY: Record<Autonomy, string> = {
   propose: "Research and judge, then queue each order for you. GO and HOLD wait for your approval; approval re-reads live inputs first.",
   autopilot: "Research, judge and send GO orders automatically within your policy. HOLD waits for you; NO-GO is never sent. Exits by stop, trail and target run every cycle.",
 };
+
+function WillItTrade({ s }: { s: ReturnType<typeof store.settings> }) {
+  const sub = useCallback((f: () => void) => robinhood.onChange(f) as () => void, []);
+  useTick(sub);
+  const live = s.venue === "robinhood" && robinhood.state === "connected" && !!s.rhAccount;
+  const acct = useAsync(async () => (live ? readAccount() : null), [live, s.rhAccount], 30_000);
+  const checks = readiness({
+    settings: s,
+    policy: store.policy(),
+    killSwitch: store.killSwitch(),
+    schedulerOn: autopilot.running(),
+    broker: { state: robinhood.state, canPlaceEquity: robinhood.has("place_equity_order") },
+    account: acct.data && !acct.error ? { equity: acct.data.equity, buyingPower: acct.data.detail?.buyingPower ?? null } : null,
+    accountError: acct.error ? String(acct.error) : "",
+  });
+  const open = checks.filter((c) => c.state !== "ok").length;
+  return (
+    <section className="panel stack">
+      <h3>Will it trade? {open ? `${open} thing${open > 1 ? "s" : ""} in the way` : "Ready to send live orders"}</h3>
+      {checks.map((c) => (
+        <div key={c.label} className="line">
+          <span className={c.state === "ok" ? "v-GO" : c.state === "blocked" ? "v-NO-GO" : "v-HOLD"}>{c.state === "ok" ? "✓" : c.state === "blocked" ? "✕" : "?"} {c.label}</span>
+          <span className="faint">{c.detail}</span>
+        </div>
+      ))}
+      <span className="faint">Ready means orders can be sent, not that one will be. The market must be open for stocks, a name must score LONG, and every gate rule must pass.</span>
+    </section>
+  );
+}
 
 export default function Analyst({ go }: { go: Nav }) {
   const sub = useCallback((f: () => void) => autopilot.onChange(f) as () => void, []);
@@ -41,6 +73,8 @@ export default function Analyst({ go }: { go: Nav }) {
         <h1 className="page-title">Nosh X · Autopilot</h1>
         <p className="page-sub">Nosh X researches the strongest names the quant model finds across the whole market, proposes trades with a thesis and sources, and the gate decides. It learns from its measured track record each cycle, and never holds the order tools.</p>
       </div>
+
+      <WillItTrade s={s} />
 
       <section className="panel stack">
         <h3>News radar · research only</h3>
@@ -90,9 +124,12 @@ export default function Analyst({ go }: { go: Nav }) {
           <div className="row">
             <button className={`btn sm ${s.driver === "noshx" ? "primary" : "ghost"}`} onClick={() => save({ driver: "noshx" })}>Nosh X agent</button>
             <button className={`btn sm ${s.driver === "pipeline" ? "primary" : "ghost"}`} onClick={() => save({ driver: "pipeline" })}>Fixed pipeline</button>
+            <button className={`btn sm ${s.driver === "rules" ? "primary" : "ghost"}`} onClick={() => save({ driver: "rules" })}>Free rules (no AI)</button>
           </div>
           <p className="muted" style={{ margin: 0 }}>
-            {s.driver === "noshx"
+            {s.driver === "rules"
+              ? "No AI and no usage cost. The desk buys names its quant model rates LONG and exits by stop, trail, target or an AVOID reading. This model trailed buy-and-hold in the NVDA test."
+              : s.driver === "noshx"
               ? "Nosh X decides what to research with the desk tools and proposes through the gate, using its track record."
               : "The desk builds dossiers for the top candidates and Nosh X returns one structured proposal per symbol."}
           </p>
@@ -121,7 +158,7 @@ export default function Analyst({ go }: { go: Nav }) {
         ) : (
           <button className="btn" onClick={() => autopilot.start()}>Start scheduler (every {s.cycleMinutes} min)</button>
         )}
-        <span className="faint">Engine: {s.engine === "api" ? `Anthropic API · ${s.model} · effort ${s.effort}` : "Claude Code CLI"} · venue {s.venue}</span>
+        <span className="faint">Engine: {s.driver === "rules" ? "free rules, no AI" : s.engine === "api" ? `Anthropic API · ${s.model} · effort ${s.effort}` : "Claude Code CLI"} · venue {s.venue}</span>
       </div>
 
       <section className="panel">

@@ -59,6 +59,7 @@ export async function buildDossier(symbol: string, opts: { policy: Policy; equit
           stopAtr: opts.policy.stopAtr,
           targetAtr: opts.policy.targetAtr,
           fractional: opts.policy.allowFractional || /-USD$/.test(symbol),
+          unit: /-USD$/.test(symbol) ? 1e8 : 1e6,
         })
       : null;
 

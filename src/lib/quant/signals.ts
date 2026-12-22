@@ -205,6 +205,8 @@ export function sizePosition(opts: {
   stopAtr: number;
   targetAtr: number;
   fractional: boolean;
+  /** Smallest tradable step; defaults to a millionth of a share. */
+  unit?: number;
 }): Sizing | null {
   const { equity, price, atr: a, riskPerTradePct, maxPositionPct, stopAtr, targetAtr, fractional } = opts;
   if (!(equity > 0 && price > 0 && a > 0)) return null;
@@ -212,7 +214,7 @@ export function sizePosition(opts: {
   const perShare = a * stopAtr;
   let shares = riskDollars / perShare;
   shares = Math.min(shares, (equity * maxPositionPct) / price);
-  shares = fractional ? Math.floor(shares * 1000) / 1000 : Math.floor(shares);
+  shares = fractional ? Math.floor(shares * (opts.unit ?? 1e6)) / (opts.unit ?? 1e6) : Math.floor(shares);
   if (shares <= 0) return null;
   return {
     shares,

@@ -12,6 +12,7 @@ import type { LiquidityReading } from "../quant/liquidity";
 import type { Signal } from "../quant/signals";
 import type { OptionContract } from "../market/cboe";
 import { daysToExpiry } from "../market/cboe";
+import { MIN_FRACTIONAL_ORDER_USD } from "../quant/fit";
 import { canonical, sha256Hex, type Policy, policyHash } from "./policy";
 
 export type Verdict = "GO" | "HOLD" | "NO-GO";
@@ -28,7 +29,7 @@ export interface RuleResult {
 export interface OrderIntent {
   id: string;
   createdAt: number;
-  origin: "analyst" | "person" | "exit-rule";
+  origin: "analyst" | "person" | "exit-rule" | "rules";
   venue: "paper" | "robinhood";
   instrument: "equity" | "option" | "crypto";
   symbol: string;
@@ -134,6 +135,12 @@ export function evaluateRules(intent: OrderIntent, ctx: GateContext, now = Date.
   r.push(notional <= p.maxOrderNotional
     ? rule("notional", "Order notional", usd(notional), `≤ ${usd(p.maxOrderNotional)}`, "GO", "Within the per-order cap.")
     : rule("notional", "Order notional", usd(notional), `≤ ${usd(p.maxOrderNotional)}`, "NO-GO", "Order exceeds the per-order cap."));
+
+  if (opening && intent.venue === "robinhood" && intent.instrument === "equity" && !Number.isInteger(intent.quantity)) {
+    const ok = notional >= MIN_FRACTIONAL_ORDER_USD;
+    r.push(rule("brokerMin", "Broker minimum", usd(notional), `≥ ${usd(MIN_FRACTIONAL_ORDER_USD)}`, ok ? "GO" : "NO-GO",
+      ok ? "Large enough for a fractional order." : "Below Robinhood's fractional minimum. The policy is too tight for this account size."));
+  }
 
   // 7–9. Portfolio limits (opening only)
   if (opening) {

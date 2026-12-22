@@ -78,6 +78,23 @@ export const DEFAULT_POLICY: Policy = {
   allowlist: [],
 };
 
+/**
+ * Limits that let a very small account (about $5 to $100) reach Robinhood's $1
+ * order minimum. They are looser in percentage terms because the dollars are
+ * tiny: on $10, about $2.50 a position and new buys stop after a $1 day.
+ */
+export const SMALL_ACCOUNT_LIMITS: Partial<Policy> = {
+  maxPositionPct: 0.25,
+  maxOrderNotional: 5,
+  riskPerTradePct: 0.02,
+  maxTradesPerDay: 4,
+  maxDailyLossPct: 0.1,
+  maxOpenPositions: 3,
+  allowFractional: true,
+  allowOptions: false,
+  allowShort: false,
+};
+
 export async function sha256Hex(text: string): Promise<string> {
   const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
