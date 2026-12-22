@@ -19,6 +19,8 @@ const POLICY_FIELDS: { group: string; fields: Field[] }[] = [
     fields: [
       { k: "corePct", label: "Growth core: hold in SPY", kind: "pct", help: "Bought and held through falls. The desk never sells it." },
       { k: "moonshotPct", label: "Moonshot: most in one high-risk stock", kind: "pct", help: "0 turns moonshots off. Expect to lose most of this money most of the time." },
+      { k: "newsBuys", label: "Buy on confirmed good news", kind: "bool", help: "Two publishers, a 1% rise and a LONG model reading, then every gate rule." },
+      { k: "maxPortfolioRiskPct", label: "Most the account can lose if every stop hits", kind: "pct", help: "Shared by all positions except the growth core. Prices can gap past stops." },
       { k: "newsGuard", label: "Sell on severe news or a crash", kind: "bool" },
     ],
   },

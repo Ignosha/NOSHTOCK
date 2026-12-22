@@ -8,6 +8,7 @@ import { store } from "../lib/settings";
 import { nativeLedger } from "../lib/native";
 import { robinhood, rhData } from "../lib/broker/robinhood";
 import { Research, ImportPanel } from "../components/ResearchTools";
+import { compete } from "../lib/quant/research";
 import type { Bar } from "../lib/market/types";
 
 const date=(t:number)=>new Date(t).toISOString().slice(0,10);
@@ -29,6 +30,24 @@ function Replay({bars,days,cost}:{bars:Bar[];days:number;cost:number}) {
         <td>{fmt.pct(r.train)}</td><td>{fmt.pct(r.test.net)}</td><td>{fmt.pct(r.test.net-results[0].test.net)}</td>
         <td>{fmt.pct(r.test.drawdown)}</td><td>{r.test.changes}</td></tr>)}</tbody>
     </table>
+  </Section>;
+}
+
+function Competition({symbol}:{symbol:string}){
+  const run=useAsync(async()=>{
+    const [d,spy]=await Promise.all([getDaily(symbol,"10y"),getDaily("SPY","10y")]);
+    const c=compete(d.bars,spy.bars);
+    if(!c) throw Error("Needs about five years of history.");
+    return c;
+  },[symbol]);
+  const c=run.data;
+  return <Section title="Strategy competition" aside={c&&<span className="faint">judged from {c.split}</span>}>
+    {run.error?String(run.error):!c?"Running every strategy on live history…":<>
+      <table className="t"><thead><tr>{["Strategy","Early Sharpe","Later return","Later worst fall","Later Sharpe"].map(h=><th key={h}>{h}</th>)}</tr></thead>
+        <tbody>{c.rows.map(r=><tr key={r.name}><td>{r.name}{r.name===c.winner?" · picked":""}</td><td>{r.early?.toFixed(2)??"n/a"}</td><td>{fmt.pct(r.later.totalReturn)}</td><td>{fmt.pct(r.later.maxDrawdown)}</td><td>{r.later.sharpe?.toFixed(2)??"n/a"}</td></tr>)}</tbody></table>
+      <p>{c.winner==="Buy and hold"?"Holding won the early period too.":c.heldUp?`${c.winner} won early and also beat holding later, on this one stock.`:`${c.winner} won early but did not beat holding later.`}</p>
+    </>}
+    <p className="faint">The pick uses only the early period. Fills at the next open, 5 bps per trade, no taxes or dividends. It does not change what Autopilot trades.</p>
   </Section>;
 }
 
@@ -127,6 +146,7 @@ export default function Lab(){
     </section>
     {r&&<>
       <h2 className="serif">{r.names[0]} · last completed run</h2>
+      <Competition symbol={r.names[0]}/>
       <Replay bars={r.bars} days={r.days} cost={r.cost}/>
       <Section title="Portfolio Shield · hypothetical basket">
         <p>{fmt.usd(r.capital)} · inverse volatility weights from {r.risk.days} aligned returns</p>

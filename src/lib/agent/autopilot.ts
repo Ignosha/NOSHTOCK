@@ -18,6 +18,7 @@ import type { Proposal } from "./analyst";
 import { applyReview, FREE_AI, secondOpinion } from "./local";
 import { loadMemory, memoryBrief } from "../noshx/memory";
 import { sweep } from "./sweep";
+import { radar } from "../newsRadar";
 import { execute, prepare, readAccount, type AccountView, type PreparedOrder } from "../desk";
 import { getChain, daysToExpiry } from "../market/cboe";
 import { getDaily, getQuote, sessionOpen } from "../market/yahoo";
@@ -243,6 +244,19 @@ async function candidateSymbols(held: Set<string>): Promise<string[]> {
 /** Spendable money: broker buying power live, cash on paper. */
 const spendable = (a: AccountView) => (a.venue === "robinhood" ? a.detail?.buyingPower ?? null : a.cash);
 
+/** Dollars still free in the account-wide risk budget after every open position's stop. */
+async function riskRoom(acct: AccountView, policy: Policy): Promise<number> {
+  if (!acct.equity) return 0;
+  const scope = store.accountScope(store.settings());
+  const used = await Promise.all(acct.positions.filter((p) => p.instrument !== "option" && p.quantity > 0).map(async (p) => {
+    const sleeve = marks.sleeve(scope, p.symbol, policy);
+    if (sleeve === "core") return 0;
+    const a = atrOf((await getDaily(p.symbol, "1y")).bars, 14);
+    return a ? p.quantity * a * (sleeve === "moonshot" ? 3 : policy.stopAtr) : 0;
+  }));
+  return acct.equity * policy.maxPortfolioRiskPct - used.reduce((x, y) => x + y, 0);
+}
+
 async function proposalToIntent(pr: Proposal, acct: AccountView, policy: Policy, dossierSizing: { shares: number; stop: number; target: number } | null): Promise<{ intent: OrderIntent; stop: number | null; target: number | null } | null> {
   if (pr.action !== "BUY" && pr.action !== "SELL") return null;
   const equity = acct.equity;
@@ -277,7 +291,7 @@ async function proposalToIntent(pr: Proposal, acct: AccountView, policy: Policy,
   if (!dossierSizing) return null;
   const q = await getQuote(pr.symbol);
   const crypto = /-USD$/.test(pr.symbol);
-  const quantity = fitQuantity({ quantity: dossierSizing.shares, price: q.price, equity, buyingPower: spendable(acct), policy, crypto });
+  const quantity = fitQuantity({ quantity: dossierSizing.shares, price: q.price, equity, buyingPower: spendable(acct), policy, crypto, risk: { room: await riskRoom(acct, policy), perUnit: q.price - dossierSizing.stop } });
   if (quantity <= 0) return null;
   return {
     intent: {
@@ -301,7 +315,8 @@ async function proposalToIntent(pr: Proposal, acct: AccountView, policy: Policy,
  * The free driver: no AI and no usage. It buys names the quant model already
  * rates LONG, through the same sizing, gate and autonomy as everything else.
  */
-async function rulesCycle(symbols: string[], acct: AccountView, policy: Policy) {
+async function rulesCycle(symbols: string[], acct: AccountView, policy: Policy, why = "Free rules") {
+  let room = await riskRoom(acct, policy);
   const bench = await getDaily("SPY", "2y").then((d) => d.bars, () => undefined);
   let cash = spendable(acct);
   for (const symbol of symbols) {
@@ -317,9 +332,9 @@ async function rulesCycle(symbols: string[], acct: AccountView, policy: Policy) 
       const sized = sig.atr && acct.equity
         ? sizePosition({ ...policy, equity: acct.equity, price: q.price, atr: sig.atr, fractional: policy.allowFractional || crypto, unit: crypto ? 1e8 : 1e6 })
         : null;
-      const quantity = sized ? fitQuantity({ quantity: sized.shares, price: q.price, equity: acct.equity, buyingPower: cash, policy, crypto }) : 0;
+      const quantity = sized ? fitQuantity({ quantity: sized.shares, price: q.price, equity: acct.equity, buyingPower: cash, policy, crypto, risk: { room, perUnit: q.price - sized.stop } }) : 0;
       if (!sized || quantity <= 0) {
-        say("warn", `${symbol}: could not size an order (equity, buying power or price range missing or too small).`);
+        say("warn", `${symbol}: could not size an order (equity, buying power or the account risk budget is missing or used up).`);
         continue;
       }
       const item = await send({
@@ -331,9 +346,12 @@ async function rulesCycle(symbols: string[], acct: AccountView, policy: Policy) 
         orderType: "market",
         limitPrice: null,
         estPrice: q.price,
-        thesis: `Free rules: quant composite ${sig.composite} is LONG. No AI research was done.`,
+        thesis: `${why}: quant composite ${sig.composite} is LONG. No AI research was done.`,
       }, sized.stop, sized.target);
-      if (item.status === "sent" && cash != null) cash = Math.max(0, cash - quantity * q.price);
+      if (item.status === "sent") {
+        room -= quantity * (q.price - sized.stop);
+        if (cash != null) cash = Math.max(0, cash - quantity * q.price);
+      }
     } catch (e) {
       say("warn", `${symbol}: ${(e as Error).message}`);
     }
@@ -386,12 +404,23 @@ async function noshxCycle(openPositions: number) {
   }
 }
 
-/** Between cycles, only look for reasons to sell. No AI research and no buying. */
+/** Confirmed good news on a name the model already likes. It is sized and judged like any other buy. */
+async function newsBuyPass(acct: AccountView, policy: Policy) {
+  if (!policy.newsBuys) return;
+  const held = new Set(acct.positions.map((p) => p.symbol));
+  const hit = radar()?.rows.find((r) => r.action === "BUY" && !held.has(r.symbol) && !justSent("buy", r.symbol) && !(policy.corePct > 0 && r.symbol === CORE_SYMBOL));
+  if (!hit) return;
+  say("info", `Good news on ${hit.symbol}: ${hit.title} (${hit.publisher})`);
+  await rulesCycle([hit.symbol], acct, policy, `News: "${hit.title.slice(0, 120)}" (${hit.publisher})`);
+}
+
+/** Between cycles: check for reasons to sell, then for confirmed news. No AI research. */
 async function guardPass(): Promise<void> {
   if (busy || store.killSwitch()) return;
   busy = true;
   try {
-    await exitsPass(store.policy());
+    const policy = store.policy();
+    await newsBuyPass(await exitsPass(policy), policy);
   } catch (e) {
     say("warn", `Guard: ${(e as Error).message}`);
   } finally {

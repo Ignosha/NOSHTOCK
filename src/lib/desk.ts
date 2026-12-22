@@ -17,6 +17,7 @@ import { blocks, checkNews } from "./agent/newsGuard";
 import { marks } from "./agent/sleeves";
 import { readLiquidity } from "./quant/liquidity";
 import { paper } from "./broker/paper";
+import { confirmFill } from "./broker/fills";
 import {
   cryptoPreviewAlerts,
   rhAccounts,
@@ -373,8 +374,16 @@ export async function execute(p: PreparedOrder, opts: { override: boolean; by: "
       const order = reply?.data?.order ?? reply?.data ?? reply;
       if (!order?.id) throw new Error("No order ID returned. Check Robinhood before retrying.");
       const state = String(order.state ?? "submitted").toLowerCase();
-      result = { ok: !["rejected","failed","canceled","cancelled","expired"].includes(state),
-        message: "Robinhood order " + order.id + " · " + state + ". Verify fills in Robinhood.", brokerOrderId: order.id };
+const placed = !["rejected","failed","canceled","cancelled","expired"].includes(state);
+      const fill = placed && i.instrument !== "option"
+        ? await confirmFill(() => (i.instrument === "crypto" ? robinhood.cryptoOrder(s.rhRhsAccount, order.id) : robinhood.equityOrder(s.rhAccount, order.id)), order.id)
+        : null;
+      result = {
+        ok: placed && (fill?.ok ?? true),
+        message: fill?.done ? `Robinhood confirmed: ${i.side} ${i.symbol} ${fill.text}` : `Robinhood accepted ${i.side} ${i.symbol} (${fill?.text ?? state}), not confirmed filled yet. Check Robinhood.`,
+        brokerOrderId: order.id,
+        ...(fill?.price ? { price: fill.price } : {}),
+      };
     }
   } catch (e) {
     result = { ok: false, message: (e as Error).message };

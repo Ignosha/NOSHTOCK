@@ -238,6 +238,13 @@ export class RobinhoodMcp {
   orders(account: string) {
     return this.call<any>("get_equity_orders", { account_number: account });
   }
+  /** One order by id, in any state. */
+  equityOrder(account: string, orderId: string) {
+    return this.call<any>("get_equity_orders", { account_number: account, order_id: orderId });
+  }
+  cryptoOrder(rhs: string, orderId: string) {
+    return this.call<any>("get_crypto_orders", { rhs_account_number: rhs, order_id: orderId });
+  }
   optionInstruments(args: { chain_symbol: string; expiration_dates: string; strike_price: string; type: "call" | "put" }) {
     return this.call<any>("get_option_instruments", { ...args, state: "active" });
   }

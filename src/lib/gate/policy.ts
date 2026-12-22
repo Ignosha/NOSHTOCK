@@ -45,6 +45,8 @@ export interface Policy {
   // growth plan
   corePct: number; // of equity held in SPY through ups and downs; 0 = off
   moonshotPct: number; // most of equity in one high-risk stock; 0 = off
+  newsBuys: boolean; // buy on confirmed good news, through every other rule
+  maxPortfolioRiskPct: number; // loss if every stop is hit at once; excludes the core
   newsGuard: boolean; // sell on severe confirmed news or an abnormal fall
 }
 
@@ -82,6 +84,8 @@ export const DEFAULT_POLICY: Policy = {
   allowlist: [],
   corePct: 0,
   moonshotPct: 0,
+  newsBuys: false,
+  maxPortfolioRiskPct: 0.06,
   newsGuard: true,
 };
 
@@ -100,6 +104,8 @@ export const SMALL_ACCOUNT_LIMITS: Partial<Policy> = {
   maxOpenPositions: 4,
   corePct: 0.5,
   moonshotPct: 0.2,
+  newsBuys: true,
+  maxPortfolioRiskPct: 0.12,
   newsGuard: true,
   allowFractional: true,
   allowOptions: false,
