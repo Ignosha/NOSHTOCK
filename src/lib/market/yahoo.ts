@@ -14,7 +14,7 @@ const SOURCE = "Yahoo Finance";
 const HOSTS = ["https://query1.finance.yahoo.com", "https://query2.finance.yahoo.com"];
 
 const RANGE_PARAMS: Record<RangeKey, { range: string; interval: string }> = {
-  "1D": { range: "1d", interval: "5m" },
+  "1D": { range: "1d", interval: "1m" },
   "1W": { range: "5d", interval: "30m" },
   "1M": { range: "1mo", interval: "1d" },
   "3M": { range: "3mo", interval: "1d" },
@@ -51,7 +51,7 @@ async function chartRaw(symbol: string, range: string, interval: string): Promis
 function toQuote(symbol: string, meta: Record<string, any>, readAt: number): Quote {
   const price = Number(meta.regularMarketPrice);
   const prevClose = Number(meta.chartPreviousClose ?? meta.previousClose);
-  if (!Number.isFinite(price) || !Number.isFinite(prevClose)) {
+  if (meta.regularMarketPrice == null || !Number.isFinite(price) || !Number.isFinite(prevClose) || prevClose === 0) {
     throw new SourceError(SOURCE, `no price for ${symbol}`);
   }
   const reg = meta.currentTradingPeriod?.regular;

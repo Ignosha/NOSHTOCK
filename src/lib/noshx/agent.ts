@@ -145,7 +145,7 @@ async function chatApi(message: string, fresh = false): Promise<{ text: string; 
   const s = store.settings();
   const apiKey = await secrets.get(ANTHROPIC_KEY);
   if (!apiKey) throw new Error("No Anthropic API key. Add one in Settings, or switch Nosh X to your Claude account.");
-  const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true, fetch: netFetch as any, maxRetries: 2 });
+  const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true, fetch: netFetch as any, maxRetries: 0, timeout: 90_000 });
   const tools: Anthropic.Beta.Messages.BetaToolUnion[] = [
     ...DESK_TOOLS.map((t) => ({ name: t.name, description: t.description, input_schema: z.toJSONSchema(t.schema) as any })),
     { type: "web_search_20260318", name: "web_search", max_uses: 6 },
@@ -161,8 +161,6 @@ async function chatApi(message: string, fresh = false): Promise<{ text: string; 
       system,
       thinking: { type: "adaptive" },
       output_config: { effort: s.effort },
-      betas: ["server-side-fallback-2026-07-01"],
-      fallbacks: "default",
       tools,
       messages,
     });
@@ -184,6 +182,7 @@ async function chatApi(message: string, fresh = false): Promise<{ text: string; 
     }
     if (!fresh) apiHistory = messages.slice(-40);
     const text = res.content.filter((b: any) => b.type === "text").map((b: any) => b.text).join("\n").trim();
+    if (!text) throw new Error("Claude returned no text (" + res.stop_reason + "). Try a shorter question or change models in Settings.");
     return { text, meta: `API · ${model} · ${calls} tool calls` };
   }
   if (!fresh) apiHistory = messages.slice(-40);

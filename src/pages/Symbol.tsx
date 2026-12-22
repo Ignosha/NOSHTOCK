@@ -21,7 +21,7 @@ const isCrypto = (s: string) => /^[A-Z0-9]{2,12}-USD$/.test(s);
 export default function SymbolPage({ symbol, go }: { symbol: string; go: Nav }) {
   const [range, setRange] = useState<RangeKey>("1D");
   const [hover, setHover] = useState<number | null>(null);
-  const series = useAsync(() => getSeries(symbol, range), [symbol, range], range === "1D" ? 30_000 : undefined);
+  const series = useAsync(() => getSeries(symbol, range), [symbol, range], range === "1D" ? 5_000 : 30_000);
   const policy = store.policy();
   const settings = store.settings();
   const dossier = useAsync(
@@ -32,7 +32,7 @@ export default function SymbolPage({ symbol, go }: { symbol: string; go: Nav }) 
     [symbol],
   );
 
-  const q = series.data?.quote;
+  const q = series.data?.range === range ? series.data.quote : undefined;
   const shown = hover ?? q?.price ?? null;
   const base = q ? (range === "1D" ? q.prevClose : series.data!.bars[0]?.c ?? q.prevClose) : null;
   const chg = shown != null && base ? shown - base : null;
@@ -51,13 +51,16 @@ export default function SymbolPage({ symbol, go }: { symbol: string; go: Nav }) 
               <div className={`num ${tone(chg)}`}>
                 {chg == null ? "…" : `${chg >= 0 ? "+" : ""}${fmt.usd(chg)} (${fmt.pct(chg / (base as number))})`} <span className="faint">{range === "1D" ? "today" : range}</span>
               </div>
-              {q && <Fresh at={q.readAt} source={q.source} />}
+              {q && <Fresh at={q.asOf || q.readAt} source={q.source + (q.asOf ? " · price timestamp" : " · timestamp unavailable")} />}
+              {series.error && <div className="down">Last update failed · showing previous data</div>}
             </>
           )}
         </div>
         {series.data && (
           <LineChart
-            points={series.data.bars.map((b) => ({ t: b.t, v: b.c }))}
+            points={series.data.bars.map((b) => ({ t: b.t, v: b.c })).concat(
+              q && range==="1D" && q.asOf > (series.data.bars[series.data.bars.length-1]?.t ?? Infinity) ? [{t:q.asOf,v:q.price}] : []
+            )}
             baseline={range === "1D" ? q?.prevClose : null}
             intraday={range === "1D" || range === "1W"}
             onHover={(p) => setHover(p?.v ?? null)}

@@ -16,7 +16,7 @@ export default function Crypto({ go }: { go: Nav }) {
   const [term, setTerm] = useState("");
 
   const dir = useAsync(() => allCoins(), []);
-  const ranked = useAsync(() => marketsPage(page), [page], 60_000);
+  const ranked = useAsync(() => marketsPage(page), [page], 30_000);
   const tradable = useAsync(async () => {
     if (robinhood.state !== "connected") return null;
     return new Set(rhPairs(await robinhood.currencyPairs()).map((p) => p.toUpperCase()));
@@ -27,7 +27,7 @@ export default function Crypto({ go }: { go: Nav }) {
     if (!t || !dir.data) return null;
     return dir.data.coins.filter((c) => c.symbol.toLowerCase() === t || c.name.toLowerCase().includes(t) || c.id.includes(t)).slice(0, 250);
   }, [term, dir.data]);
-  const found = useAsync(async () => (matches ? marketsFor(matches.map((m) => m.id)) : null), [matches]);
+  const found = useAsync(async () => (matches ? marketsFor(matches.map((m) => m.id)) : null), [matches], 30_000);
 
   const rows: CoinMarket[] | null = matches ? found.data : ranked.data;
   const err = matches ? found.error : ranked.error;

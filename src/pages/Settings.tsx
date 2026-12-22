@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
-import { Section, Seg, Unfilled, fmt, useTick } from "../components/ui";
+import { Section, Seg, Unfilled, fmt, useAsync, useTick } from "../components/ui";
 import { ANTHROPIC_KEY } from "../lib/agent/key";
+import { netFetch } from "../lib/http";
+import { getQuotes } from "../lib/market/yahoo";
 import { paper } from "../lib/broker/paper";
-import { robinhood, rhAccounts, ROBINHOOD_MCP_URL, type RhAccount } from "../lib/broker/robinhood";
+import { robinhood, rhPortfolio, rhAccounts, ROBINHOOD_MCP_URL, type RhAccount } from "../lib/broker/robinhood";
 import { DEFAULT_POLICY, type Policy } from "../lib/gate/policy";
 import { isDesktop, openExternal, secrets } from "../lib/native";
 import { store, type Settings as S } from "../lib/settings";
@@ -118,11 +120,19 @@ function RobinhoodPanel({ s, save }: { s: S; save: (x: Partial<S>) => void }) {
     setErr("");
     if (robinhood.state === "connected") {
       robinhood.accounts().then(r => {
-        if (current) setAccounts(rhAccounts(r));
+        if (!current) return;
+        const list = rhAccounts(r).filter(a => a.account_number && !["undefined","null"].includes(a.account_number));
+        setAccounts(list);
+        const eligible = list.filter(a => a.agentic_allowed);
+        const now = store.settings();
+        if (eligible.length === 1 && !now.rhAccount && now.venue === "paper") {
+          save({ rhAccount: eligible[0].account_number, rhRhsAccount: eligible[0].rhs_account_number, autonomy: "observe" });
+        }
       }).catch(e => { if (current) setErr(e.message); });
     }
     return () => { current = false; };
   }, [robinhood.state]);
+  const selected = accounts?.find(a => a.agentic_allowed && a.account_number === s.rhAccount);
   const mask = (a: string) => `••••${a.slice(-4)}`;
 
   return (
@@ -130,7 +140,8 @@ function RobinhoodPanel({ s, save }: { s: S; save: (x: Partial<S>) => void }) {
       <p className="muted">
         Connects the desk — not the analyst — to Robinhood's agentic Trading MCP with OAuth in your browser. Orders can only reach the account Robinhood marks as agentic; you create that account in Robinhood on desktop first. Futures orders are not available through it.
       </p>
-      <p>1. Sign in through Robinhood. 2. Select an eligible account below. 3. Open Account → Transfers to check buying power while staying on Paper. Switching Venue to Robinhood enables real orders.</p>
+      {selected && robinhood.state === "connected" && <LiveBalance key={selected.account_number} s={s} save={save} />}
+      <p>Choose an eligible account to see cash and buying power. Paper keeps simulated money separate.</p>
       <div className="row">
         <span className={robinhood.state === "connected" ? "v-GO" : robinhood.state === "error" ? "v-NO-GO" : "faint"}>{robinhood.state}</span>
         {robinhood.state !== "connected" ? (
@@ -168,8 +179,50 @@ function RobinhoodPanel({ s, save }: { s: S; save: (x: Partial<S>) => void }) {
   );
 }
 
+function LiveBalance({s,save}: {s:S;save:(x:Partial<S>)=>void}) {
+  const balance = useAsync(async () => rhPortfolio(await robinhood.portfolio(s.rhAccount)),[s.rhAccount],15_000);
+  const p = balance.error ? null : balance.data;
+  const symbols = [...new Set([...s.watchlist.slice(0,6),"BTC-USD","XRP-USD"])];
+  const ready = (p?.buyingPower ?? 0)>0;
+  const scan = useAsync(async () => ready ? getQuotes(symbols) : null,[ready,symbols.join()],30_000);
+  return <div className="panel stack">
+    <div className="spread"><strong>Live account · ••••{s.rhAccount.slice(-4)}</strong>
+      <button className="btn sm" onClick={balance.reload}>Refresh balance</button></div>
+    {balance.error ? <Unfilled why={balance.error}/> : p ? <>
+      <div className="row num">Cash {fmt.usd(p.cash)} · Buying power {fmt.usd(p.buyingPower)} · Pending {fmt.usd(p.pendingDeposits)}</div>
+      {s.venue==="paper" ? <button className="btn primary" onClick={()=>save({venue:"robinhood",autonomy:"observe"})}>Switch to Live · real money</button> :
+        <button className="btn" onClick={()=>save({venue:"paper",autonomy:"observe"})}>Switch to Paper</button>}
+      <span className="faint">{ready ? "Monitoring watchlist and crypto · Yahoo Finance · quotes may be delayed" : "Waiting for buying power · Account → Transfers"}</span>
+      {ready && scan.data && <div className="row" style={{flexWrap:"wrap"}}>{symbols.map(symbol=>{
+        const q=scan.data?.[symbol];
+        return <span className="num" key={symbol}>{symbol} {q && !(q instanceof Error) ? fmt.usd(q.price) : "—"}</span>;
+      })}</div>}
+      <span className="faint">Switching accounts starts in Observe. No order is sent by this monitor.</span>
+    </> : "Reading Robinhood balances…"}
+  </div>;
+}
+
 function EnginePanel({ s, save }: { s: S; save: (x: Partial<S>) => void }) {
   const [hasKey, setHasKey] = useState<boolean | null>(null);
+  const [status,setStatus] = useState("");
+  const [checking,setChecking] = useState(false);
+  async function checkKey() {
+    setChecking(true);
+    setStatus("Checking model access…");
+    try {
+      const value = await secrets.get(ANTHROPIC_KEY);
+      if (!value) {setStatus("Save a key first.");return;}
+      const reply=await netFetch("https://api.anthropic.com/v1/models/"+encodeURIComponent(s.model),{
+        headers:{"x-api-key":value,"anthropic-version":"2023-06-01"}
+      });
+      const model = reply.ok ? await reply.json() : null;
+      setStatus(model?.id ? "Connected · "+model.id+" · model lookup only" :
+        reply.status===401 ? "Invalid key. Replace it and save again." :
+        [403,404].includes(reply.status) ? "Model unavailable for this key. Choose another model." :
+        "Model check failed · HTTP "+reply.status);
+    } catch {setStatus("Could not read the keychain or reach Anthropic.");}
+    finally {setChecking(false);}
+  }
   const [key, setKey] = useState("");
   useEffect(() => {
     if (isDesktop()) secrets.get(ANTHROPIC_KEY).then((k) => setHasKey(!!k), () => setHasKey(false));
@@ -185,12 +238,14 @@ function EnginePanel({ s, save }: { s: S; save: (x: Partial<S>) => void }) {
           <p className="muted" style={{ margin: 0 }}>Anthropic API with server-side web search. Billed per token by Anthropic; the key is stored in your OS keychain, never on disk.</p>
           <div className="row">
             <input className="input" type="password" placeholder={hasKey ? "Key saved in keychain" : "sk-ant-…"} value={key} onChange={(e) => setKey(e.target.value)} />
-            <button className="btn primary" disabled={!key || !isDesktop()} onClick={async () => { await secrets.set(ANTHROPIC_KEY, key.trim()); setKey(""); setHasKey(true); }}>Save key</button>
-            {hasKey && <button className="btn ghost" onClick={async () => { await secrets.remove(ANTHROPIC_KEY); setHasKey(false); }}>Remove</button>}
+            <button className="btn primary" disabled={!key.trim() || checking || !isDesktop()} onClick={async () => { try { await secrets.set(ANTHROPIC_KEY, key.trim()); setKey(""); setHasKey(true); await checkKey(); } catch {setStatus("Keychain save failed.");} }}>Save key</button>
+            {hasKey && <button className="btn" disabled={checking} onClick={checkKey}>Check saved key</button>}
+            <span role="status">{status}</span>
+            {hasKey && <button className="btn ghost" onClick={async () => { await secrets.remove(ANTHROPIC_KEY); setHasKey(false); setStatus(""); }}>Remove</button>}
           </div>
           <div className="row">
             <span className="label">Model</span>
-            <select className="input" style={{ width: 220 }} value={s.model} onChange={(e) => save({ model: e.target.value })}>
+            <select className="input" style={{ width: 220 }} value={s.model} disabled={checking} onChange={(e) => {setStatus("");save({ model: e.target.value });}}>
               <option value="claude-opus-5-5">Claude Opus 5.5</option>
               <option value="claude-sonnet-5-5">Claude Sonnet 5.5</option>
               <option value="claude-haiku-5-5">Claude Haiku 5.5</option>
@@ -221,7 +276,7 @@ function EnginePanel({ s, save }: { s: S; save: (x: Partial<S>) => void }) {
 export default function Settings() {
   const [s, setS] = useState(store.settings());
   const save = (patch: Partial<S>) => {
-    const next = { ...s, ...patch };
+    const next = { ...store.settings(), ...patch };
     setS(next);
     store.saveSettings(next);
   };
@@ -239,7 +294,8 @@ export default function Settings() {
 
       <RobinhoodPanel s={s} save={save} />
       <Section title="Venue">
-        <Seg value={s.venue} options={["paper", "robinhood"] as const} onChange={(v) => save({ venue: v })} />
+        <strong>{s.venue==="paper" ? "Paper" : "Live · Robinhood"}</strong>
+        {s.venue==="robinhood" && <button className="btn sm" onClick={()=>save({venue:"paper",autonomy:"observe"})}>Switch to Paper</button>}
         <p className="muted">
           {s.venue === "paper"
             ? "Paper: simulated cash, live market prices, the full gate and ledger. Start here."

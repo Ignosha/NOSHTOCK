@@ -1,6 +1,7 @@
+import { getQuotes } from "../lib/market/yahoo";
 import Discovery from "../components/Discovery";
 import WhaleWatch from "../components/WhaleWatch";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Nav } from "../App";
 import { Seg, Unfilled, fmt, tone, useAsync, useTick } from "../components/ui";
 import { isCommonLike, loadUniverse } from "../lib/market/universe";
@@ -8,7 +9,7 @@ import { sweep, type SweepRow } from "../lib/agent/sweep";
 import { store } from "../lib/settings";
 
 type SortKey = "symbol" | "composite" | "changePct" | "advDollars" | "price" | "rsi14" | "vol20";
-const PAGE = 100;
+const PAGE = 15;
 
 export default function Market({ go }: { go: Nav }) {
   const settings = store.settings();
@@ -56,6 +57,15 @@ export default function Market({ go }: { go: Nav }) {
     </th>
   );
 
+  const visible = rows.slice(page * PAGE, (page+1) * PAGE);
+  const tickers = visible.map(x=>x.l.symbol);
+  const [batch,setBatch] = useState<string[]>([]);
+  const ids = tickers.join(",");
+  useEffect(()=>{
+    const id=setTimeout(()=>setBatch(ids ? ids.split(",") : []),500);
+    return ()=>clearTimeout(id);
+  },[ids]);
+  const prices = useAsync(()=>getQuotes(batch), [batch], 30_000);
   const scored = sweep.rows().length;
   const pct = st.total ? st.cursor / st.total : 0;
 
@@ -115,6 +125,7 @@ export default function Market({ go }: { go: Nav }) {
       {uni.error && <Unfilled why={uni.error} />}
       {uni.data && (
         <>
+          <p className="faint">Visible prices refresh every 30s · Yahoo Finance may be delayed. Sorting and scores use the last sweep.</p>
           <table className="t">
             <thead>
               <tr>
@@ -132,21 +143,24 @@ export default function Market({ go }: { go: Nav }) {
               </tr>
             </thead>
             <tbody>
-              {rows.slice(page * PAGE, page * PAGE + PAGE).map(({ l, r }) => (
+              {visible.map(({ l, r }) => {
+                const item = prices.data?.[l.symbol];
+                const quote = item && !(item instanceof Error) ? item : null;
+                return (
                 <tr key={l.symbol} className="click" onClick={() => go({ page: "symbol", symbol: l.symbol })}>
                   <td className="num">{l.symbol}{l.etf && <span className="faint"> ETF</span>}</td>
                   <td style={{ maxWidth: 280, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{l.name}</td>
                   <td className="faint">{l.exchange}</td>
-                  <td className="r num">{r ? fmt.num(r.price) : "—"}</td>
-                  <td className={`r num ${r ? tone(r.changePct) : ""}`}>{r ? fmt.pct(r.changePct) : "—"}</td>
+                  <td className="r num">{quote ? fmt.num(quote.price) : "—"}</td>
+                  <td className={`r num ${quote ? tone(quote.changePct) : ""}`}>{quote ? fmt.pct(quote.changePct) : "—"}</td>
                   <td className="r num">{r?.composite ?? "—"}</td>
                   <td className={r?.stance === "LONG" ? "up" : r?.stance === "AVOID" ? "down" : "faint"}>{r?.stance ?? "—"}</td>
                   <td className="r num">{r?.rsi14 != null ? r.rsi14.toFixed(0) : "—"}</td>
                   <td className="r num">{r?.vol20 != null ? fmt.pct(r.vol20, 0, false) : "—"}</td>
                   <td className="r num">{r?.advDollars != null ? `$${fmt.compact(r.advDollars)}` : "—"}</td>
-                  <td className="r faint" style={{ fontSize: 11 }}>{r ? fmt.ago(r.t) : "unscored"}</td>
+                  <td className="r faint" style={{ fontSize: 11 }}>{quote?.asOf ? fmt.ago(quote.asOf) : "—"}</td>
                 </tr>
-              ))}
+              );})}
             </tbody>
           </table>
           <div className="row" style={{ marginTop: 12 }}>
