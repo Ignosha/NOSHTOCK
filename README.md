@@ -119,3 +119,11 @@ cd src-tauri && cargo test && cargo build --example bridge_echo
 - Only US-listed securities and Robinhood-supported crypto pairs can be traded. Anything else is research only.
 - The free sources are keyless and rate-limited (CoinGecko allows about 30 calls a minute). The full-market sweep paces itself and resumes where it stopped.
 - Options quotes from Cboe are delayed; the gate checks freshness before using them.
+
+## NOSHTOCK Connect (for Claude's desktop app)
+
+`connect/` holds a small, read-only MCP server that gives Claude one tool, `noshtock_research`: the desk's quant signal for a US stock, plus a walk-forward backtest of that signal against simply holding the stock, with trading costs, drawdown and a 25 bps stress case. Prices come from Yahoo Finance's free daily history. It never places trades and writes no files.
+
+**Install:** download the `NOSHTOCK-Connect` artifact from the latest CI run, unzip it, and double-click `NOSHTOCK-Connect.mcpb`. Claude's desktop app opens and offers to install it; click **Install**. It needs Node.js, which Claude's desktop app supplies. Then ask Claude something like "Use NOSHTOCK to research NVDA".
+
+**Build it yourself:** `npm run build:connect` writes `dist-connect/NOSHTOCK-Connect.mcpb`. The build compiles the app's own `src/lib/quant` code into the bundle, so its signal always matches the desk's.
