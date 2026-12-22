@@ -43,8 +43,9 @@ keyring = { version = "3", features = ["windows-native"] }
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
 
 [profile.release]
-lto = true
-codegen-units = 1
+# Thin LTO: whole-program LTO starved the build machine and it dropped offline.
+lto = "thin"
+codegen-units = 4
 opt-level = 3
 strip = true
 
