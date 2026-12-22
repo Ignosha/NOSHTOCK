@@ -3,6 +3,7 @@ import { eventsLive, eventsState, macroData } from "../lib/events";
 import { store } from "../lib/settings";
 import DeskTelemetry from "../components/DeskTelemetry";
 import IncentiveTracker from "../components/IncentiveTracker";
+import SecondOpinion from "../components/SecondOpinion";
 import OpportunityRadar from "../components/OpportunityRadar";
 
 const pct = (x: number | null | undefined) => (x == null ? "—" : `${(x * 100).toFixed(0)}%`);
@@ -53,6 +54,7 @@ export default function Predictions() {
           <span className={`num ${b.won ? "up" : "down"}`}>{b.won ? "right" : "wrong"} · said {pct(b.p_raw)} · {b.filled ? fmt.usd(b.pnl) : "not filled"}</span>
         </div>)}
       </Section>
+      <SecondOpinion />
       <Section title="Official economic data">
         {macro.error ? <Unfilled why={String(macro.error)} /> : ([["Inflation, year over year", macro.data?.cpi_yoy, 100], ["Fed funds rate", macro.data?.fed_funds, 1], ["Unemployment", macro.data?.unemployment, 1]] as const).map(([name, v, k]) =>
           <div className="line" key={name}><span>{name}</span><span className="num">{v ? `${(v[1] * k).toFixed(1)}% · ${v[0].slice(0, 7)}` : "—"}</span></div>)}

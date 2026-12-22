@@ -1,6 +1,7 @@
 import { getQuotes } from "../lib/market/yahoo";
 import Discovery from "../components/Discovery";
 import WhaleWatch from "../components/WhaleWatch";
+import Institutions from "../components/Institutions";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Nav } from "../App";
 import { Seg, Unfilled, fmt, tone, useAsync, useTick } from "../components/ui";
@@ -77,6 +78,7 @@ export default function Market({ go }: { go: Nav }) {
       </p>
 
       <WhaleWatch/>
+      <Institutions />
       <Discovery go={go}/>
       <div className="card spread" style={{ marginBottom: 20 }}>
         <div>

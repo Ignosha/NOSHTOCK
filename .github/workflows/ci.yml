@@ -36,7 +36,7 @@ jobs:
         # Shows what each source answers today. An outage elsewhere must not fail the build.
         continue-on-error: true
         working-directory: src-tauri
-        run: cargo test live_feeds -- --ignored --nocapture
+        run: cargo test live_ -- --ignored --nocapture
       - name: Unit and MCP bridge tests
         run: npx vitest run
       - run: npm run build

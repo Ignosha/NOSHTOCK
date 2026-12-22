@@ -14,7 +14,8 @@ import { allCoins, marketsFor, marketsPage } from "../market/crypto";
 import { getDaily, getQuote, news, search } from "../market/yahoo";
 import { nativeLedger } from "../native";
 import { computeSignal } from "../quant/signals";
-import { cryptoReport, engineStatus, eventMarkets, eventsState, macroData, proposeEvent } from "../events";
+import { cryptoReport, engineStatus, institutions, polymarketOdds, eventMarkets, eventsState, macroData, proposeEvent } from "../events";
+import { cikFor } from "../market/sec";
 import { store } from "../settings";
 import { addLesson, loadMemory, memoryBrief, scorecard } from "./memory";
 
@@ -126,6 +127,18 @@ export const DESK_TOOLS: DeskTool[] = [
     description: "Open Kalshi contracts in one series with live bid and ask, for example KXHIGHMIA (Miami daily high), KXFED or KXCPI. Also returns the latest official CPI, fed funds and unemployment.",
     schema: z.object({ series: z.string().min(2).max(40) }),
     run: async ({ series }) => ({ markets: (await eventMarkets(series)).slice(0, 60), macro: await macroData() }),
+  },
+  {
+    name: "get_polymarket_odds",
+    description: "What Polymarket's crowd thinks, for comparing with a Kalshi price. Check that the question, date and settlement rule really match before treating a gap as an edge. Read only.",
+    schema: z.object({ search: z.string().min(2).max(100) }),
+    run: async ({ search }) => polymarketOdds(search),
+  },
+  {
+    name: "get_institutional_ownership",
+    description: "Every institution reporting a stock on SEC Form 13F last quarter: how many, total shares and value, the 20 largest, and money in options. Up to 45 days old after the quarter ends. Check that the issuer name returned is the right company.",
+    schema: z.object({ ticker: z.string().min(1).max(10) }),
+    run: async ({ ticker }) => { const contact = store.settings().secContact; return institutions((await cikFor(ticker, contact)).title, contact); },
   },
   {
     name: "get_desk_telemetry",

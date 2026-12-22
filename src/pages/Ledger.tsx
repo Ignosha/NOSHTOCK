@@ -1,5 +1,6 @@
 import { Fragment, useState } from "react";
 import { RuleTable, Stamp, Unfilled, fmt, useAsync } from "../components/ui";
+import TrackRecordPanel from "../components/TrackRecordPanel";
 import { verifyReceipt, type Decision } from "../lib/gate/gate";
 import { isDesktop, nativeLedger, type LedgerRecord, type VerifyReport } from "../lib/native";
 
@@ -54,6 +55,7 @@ export default function Ledger() {
           </span>
         )}
       </div>
+      <TrackRecordPanel />
       {recs.error && <Unfilled why={recs.error} />}
       <table className="t">
         <thead>

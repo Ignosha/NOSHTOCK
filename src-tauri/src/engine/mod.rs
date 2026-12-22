@@ -546,6 +546,10 @@ mod tests {
                 println!("     15-minute model {p:?} against bid {:?} ask {:?}, {}s left, spot {spot:?} strike {:?}", m.yes_bid, m.yes_ask, m.close - now(), m.floor);
             }
         }
+        match crate::feeds::polymarket::search(&db, "bitcoin").await {
+            Ok(o) => check("Polymarket", !o.is_empty(), format!("{} questions, first {:?}", o.len(), o.first())),
+            Err(e) => check("Polymarket", false, e),
+        }
         match futures::markets().await {
             Ok(ms) => {
                 let btc = ms.iter().find(|m| futures::coin_of(&m.ticker) == Some("BTC"));

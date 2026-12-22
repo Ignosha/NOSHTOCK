@@ -34,6 +34,16 @@ export interface FuturesPosition {
   id: string; ticker: string; live: boolean; long: boolean; contracts: number; entry: number; stop: number; target: number; fees: number; why: string;
   opened: number; state: string; exit: number | null; pnl: number | null; closed: number | null; note: string;
 }
+export interface Odds { event: string; question: string; yes: number; bid: number | null; ask: number | null; ends: string; volume: number | null }
+export const polymarketOdds = async (text: string) => (need(), invoke<Odds[]>("polymarket_odds", { text }));
+export interface Ownership { issuer: string; cusip: string; period: string; holders: number; shares: number; value: number; calls: number; puts: number; top: { manager: string; shares: number; value: number }[] }
+export const institutions = async (company: string, contact: string) => (need(), invoke<Ownership>("institutions", { company, contact }));
+export interface TrackRecord {
+  live: boolean; ledger_records: number; ledger_ok: boolean; ledger_head: string; slippage_robinhood: number | null; slippage_kalshi: number | null;
+  summary: { trades: number; days: number; net: number; win_rate: number | null; average: number | null; profit_factor: number | null; drawdown: number };
+}
+export const trackRecord = async (live: boolean) => (need(), invoke<TrackRecord>("track_record", { live }));
+export const saveTrackRecord = async (live: boolean) => (need(), invoke<string>("track_record_save", { live }));
 export const futuresOpen = (ticker: string, long: boolean, dollars: number, live: boolean) => (need(), invoke<string>("futures_open", { ticker, long, dollars, live }));
 export const futuresClose = (id: string) => (need(), invoke<string>("futures_close", { id }));
 export interface EngineStatus {

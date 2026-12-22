@@ -30,6 +30,8 @@ pub mod feeds;
 pub mod gate;
 pub mod host;
 pub mod ledger;
+pub mod ownership;
+pub mod record;
 
 use ledger::*;
 
@@ -470,6 +472,31 @@ fn engine_status(app: AppHandle) -> Result<engine::Status, String> {
     engine::status(&db_path(&app)?)
 }
 
+#[tauri::command]
+async fn polymarket_odds(app: AppHandle, text: String) -> Result<Vec<feeds::polymarket::Odds>, String> {
+    feeds::polymarket::search(&db_path(&app)?, &text).await
+}
+
+/// Institutions holding a company. The first call each quarter downloads about 100 MB.
+#[tauri::command]
+async fn institutions(app: AppHandle, company: String, contact: String) -> Result<ownership::Ownership, String> {
+    ownership::lookup(&db_path(&app)?, &company, &contact).await
+}
+
+#[tauri::command]
+fn track_record(app: AppHandle, live: bool) -> Result<record::Record, String> {
+    record::build(&db_path(&app)?, live)
+}
+
+/// Save the track record to Downloads and return where it went.
+#[tauri::command]
+fn track_record_save(app: AppHandle, live: bool) -> Result<String, String> {
+    let r = record::build(&db_path(&app)?, live)?;
+    let path = app.path().download_dir().map_err(|e| e.to_string())?.join(format!("NOSHTOCK track record {}.html", if live { "live" } else { "paper" }));
+    fs::write(&path, record::html(&r)).map_err(|e| e.to_string())?;
+    Ok(path.display().to_string())
+}
+
 /// A futures order the person asked for. It uses the same limits as the automatic ones.
 #[tauri::command]
 async fn futures_open(app: AppHandle, ticker: String, long: bool, dollars: f64, live: bool) -> Result<String, String> {
@@ -580,6 +607,10 @@ pub fn run() {
             engine_status,
             engine_halt,
             futures_open,
+            polymarket_odds,
+            institutions,
+            track_record,
+            track_record_save,
             futures_close,
             open_at_login,
             record_fill,
