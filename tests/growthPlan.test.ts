@@ -73,6 +73,13 @@ describe("sleeves at the gate", () => {
     expect(bad(intent({}), ctx({ inWindow: false }))).toEqual(["window"]);
     expect(bad(intent({ origin: "exit-rule", side: "sell", quantity: 1 }), ctx({ inWindow: false, heldQuantity: 1, earnings: soon }))).toEqual([]);
   });
+  it("always lets a held position out, however big, wide or thin", () => {
+    const sell = intent({ origin: "exit-rule", side: "sell", quantity: 5 });
+    const rough = ctx({ heldQuantity: 5, brokerQuote: { price: 100.8, source: "t" }, liquidity: { participation: 0.5, spreadBps: 300, fillableDollars: 1, quotedTopDollars: 1 } as any });
+    expect(bad(sell, rough)).toEqual([]);
+    expect(bad(intent({}), rough).length).toBeGreaterThan(0);
+    expect(bad(sell, ctx({ heldQuantity: 5, killSwitch: true }))).toEqual(["kill"]);
+  });
   it("refuses to buy into bad news", () => expect(bad(intent({}), ctx({ badNews: "x" }))).toEqual(["news"]));
 });
 

@@ -128,10 +128,11 @@ export function evaluateRules(intent: OrderIntent, ctx: GateContext, now = Date.
   // 4. Source agreement (several sources must agree, as on the ledger)
   if (intent.instrument !== "option") {
     if (ctx.quote && ctx.brokerQuote) {
+      const maxDiv = opening ? p.maxSourceDivergenceBps : p.maxSourceDivergenceBps * 5; // prices move fast when it matters to get out
       const div = (Math.abs(ctx.quote.price - ctx.brokerQuote.price) / ctx.brokerQuote.price) * 10_000;
-      r.push(div <= p.maxSourceDivergenceBps
-        ? rule("agree", "Source agreement", `${div.toFixed(1)} bps`, `≤ ${p.maxSourceDivergenceBps} bps`, "GO", `${ctx.quote.source} and ${ctx.brokerQuote.source} agree.`)
-        : rule("agree", "Source agreement", `${div.toFixed(1)} bps`, `≤ ${p.maxSourceDivergenceBps} bps`, "HOLD", "Sources disagree on the price; one of them is wrong or stale."));
+      r.push(div <= maxDiv
+        ? rule("agree", "Source agreement", `${div.toFixed(1)} bps`, `≤ ${maxDiv} bps`, "GO", `${ctx.quote.source} and ${ctx.brokerQuote.source} agree.`)
+        : rule("agree", "Source agreement", `${div.toFixed(1)} bps`, `≤ ${maxDiv} bps`, "HOLD", "Sources disagree on the price; one of them is wrong or stale."));
     } else if (p.requireSourceAgreement && intent.venue === "robinhood") {
       r.push(rule("agree", "Source agreement", "one source", "two sources", "HOLD", "Only one price source answered."));
     } else {
@@ -147,7 +148,9 @@ export function evaluateRules(intent: OrderIntent, ctx: GateContext, now = Date.
   }
 
   // 6. Order size
-  r.push(notional <= p.maxOrderNotional
+  // The cap limits what can be put in. A position that grew past it must still be sellable.
+  if (!opening) r.push(rule("notional", "Order notional", usd(notional), "buys only", "SKIP", "The per-order cap does not apply to closing a position."));
+  else r.push(notional <= p.maxOrderNotional
     ? rule("notional", "Order notional", usd(notional), `≤ ${usd(p.maxOrderNotional)}`, "GO", "Within the per-order cap.")
     : rule("notional", "Order notional", usd(notional), `≤ ${usd(p.maxOrderNotional)}`, "NO-GO", "Order exceeds the per-order cap."));
 
@@ -292,6 +295,11 @@ export function evaluateRules(intent: OrderIntent, ctx: GateContext, now = Date.
       : rule("review", "Broker review", `${ctx.brokerReview.alerts.length} alert(s)`, "clean", "HOLD", ctx.brokerReview.alerts.join("; ").slice(0, 300)));
   }
 
+  // Getting out beats getting a good price: liquidity warnings never trap a held position.
+  if (!opening) for (const x of r) if (["adv", "spread", "fillable"].includes(x.id) && x.result !== "GO") {
+    x.result = "SKIP";
+    x.reason = "Noted, but closing a position is not blocked by it. " + x.reason;
+  }
   return r;
 }
 
