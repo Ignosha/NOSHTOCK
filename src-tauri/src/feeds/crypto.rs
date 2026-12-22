@@ -3,6 +3,7 @@
 //! open interest come from Kraken's public futures feed.
 
 use super::{get, now, num};
+use crate::engine::{engine, regime};
 use crate::{db, gate};
 use serde::Serialize;
 use serde_json::Value;
@@ -90,9 +91,13 @@ pub struct CryptoReport {
     pub fear_greed: Option<f64>,
     pub mood: Option<String>,
     pub tvl_7d: Option<f64>,
+    pub regime: Option<String>,
+    pub volatility: Option<f64>,
+    pub hurst: Option<f64>,
+    pub rsi: Option<f64>,
 }
 
-pub async fn report(db_path: &Path, coin: &str, expected_move: Option<f64>, fee_each_way: f64) -> Result<CryptoReport, String> {
+pub async fn report(db_path: &Path, coin: &str, expected_move: Option<f64>, fee_each_way: f64, breakout: bool) -> Result<CryptoReport, String> {
     let coin = coin.trim().to_ascii_uppercase();
     let coin = coin.trim_end_matches("-USD").to_string();
     if coin.is_empty() || coin.len() > 10 || !coin.chars().all(|c| c.is_ascii_alphanumeric()) {
@@ -102,6 +107,11 @@ pub async fn report(db_path: &Path, coin: &str, expected_move: Option<f64>, fee_
     let cb = "https://api.exchange.coinbase.com/products";
     let book = get(db_path, &format!("{cb}/{product}/book?level=2"), 0).await.ok().and_then(|v| read_book(&v));
     let bars = get(db_path, &format!("{cb}/BTC-USD/candles?granularity=3600"), 300).await.map(|v| read_candles(&v)).unwrap_or_default();
+    let own = if coin == "BTC" { bars.clone() } else { get(db_path, &format!("{cb}/{product}/candles?granularity=3600"), 300).await.map(|v| read_candles(&v)).unwrap_or_default() };
+    let fresh = own.last().is_some_and(|b| now() - b[0] as i64 <= 2 * 3600);
+    let state = fresh.then(|| regime::classify(&own)).flatten();
+    let slippage_bps = db::slippage(&db::open(db_path)?, "robinhood").unwrap_or(0.0);
+    let streamed = engine().live().funding.get(&coin).copied();
     let futures = get(db_path, "https://futures.kraken.com/derivatives/api/v3/tickers", 300).await.ok().and_then(|v| read_funding(&v, &coin));
     let mood = get(db_path, "https://api.alternative.me/fng/?limit=1", 3600).await.ok().and_then(|v| read_mood(&v));
     let tvl_7d = get(db_path, "https://api.llama.fi/v2/historicalChainTvl", 6 * 3600).await.ok().and_then(|v| read_tvl_change(&v));
@@ -111,15 +121,22 @@ pub async fn report(db_path: &Path, coin: &str, expected_move: Option<f64>, fee_
             db::save_book(&conn, &product, now(), s, i)?;
         }
         db::save_candles(&conn, "BTC-USD", &bars)?;
+        db::save_candles(&conn, &product, &own)?;
     }
     let checks = gate::crypto_checks(&gate::CryptoReading {
         spread_bps: book.map(|b| b.0),
         btc_above_trend: above_trend(&bars, now()),
-        funding: futures.map(|f| f.0),
+        funding: streamed.or(futures.map(|f| f.0)),
         expected_move,
         fee_each_way,
+        slippage_bps,
+        regime: state.map(|s| s.kind),
+        rsi: fresh.then(|| regime::rsi(&own)).flatten(),
+        vwap_gap: fresh.then(|| regime::vwap_gap(&own)).flatten(),
+        is_btc: coin == "BTC",
+        breakout,
     });
-    Ok(CryptoReport { checks, imbalance: book.map(|b| b.1), open_interest: futures.map(|f| f.1), fear_greed: mood.as_ref().map(|m| m.0), mood: mood.map(|m| m.1), tvl_7d })
+    Ok(CryptoReport { checks, imbalance: book.map(|b| b.1), open_interest: futures.map(|f| f.1), fear_greed: mood.as_ref().map(|m| m.0), mood: mood.map(|m| m.1), tvl_7d, regime: state.map(|s| s.kind.name().into()), volatility: state.map(|s| s.vol), hurst: state.map(|s| s.hurst), rsi: regime::rsi(&own) })
 }
 
 #[cfg(test)]

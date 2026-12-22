@@ -31,6 +31,10 @@ pub struct Market {
     pub cap: Option<f64>,
     pub status: String,
     pub result: String,
+    pub bid_size: f64,
+    pub ask_size: f64,
+    /// Unix seconds.
+    pub close: i64,
 }
 
 pub fn read_market(m: &Value) -> Option<Market> {
@@ -47,6 +51,9 @@ pub fn read_market(m: &Value) -> Option<Market> {
         cap: num(&m["cap_strike"]),
         status: text("status"),
         result: text("result"),
+        bid_size: num(&m["yes_bid_size_fp"]).unwrap_or(0.0),
+        ask_size: num(&m["yes_ask_size_fp"]).unwrap_or(0.0),
+        close: super::parse_utc(m["close_time"].as_str().unwrap_or("")).unwrap_or(0),
     })
 }
 
@@ -70,6 +77,67 @@ pub async fn open_markets(db_path: &Path, series: &str) -> Result<Vec<Market>, S
     Ok(v["markets"].as_array().ok_or("no market list")?.iter().filter_map(read_market).collect())
 }
 
+/// One page of markets and the cursor for the next.
+pub async fn page(db_path: &Path, query: &str) -> Result<(Vec<Market>, String), String> {
+    let v = get(db_path, &format!("{HOST}{ROOT}/markets?{query}"), 0).await?;
+    Ok((v["markets"].as_array().ok_or("no market list")?.iter().filter_map(read_market).collect(), v["cursor"].as_str().unwrap_or("").to_string()))
+}
+
+/// Whether resting orders pay a fee in this series, and its fee multiplier.
+pub async fn series_fee(db_path: &Path, ticker: &str) -> Result<(bool, f64), String> {
+    let series = ticker.split('-').next().filter(|s| valid(s)).ok_or("Invalid series")?;
+    let v = get(db_path, &format!("{HOST}{ROOT}/series/{series}"), 86_400).await?;
+    let kind = v["series"]["fee_type"].as_str().ok_or("fee type not readable")?;
+    Ok((kind != "quadratic", num(&v["series"]["fee_multiplier"]).ok_or("fee multiplier not readable")?))
+}
+
+/// Yes and No bids, best first.
+pub async fn book(db_path: &Path, ticker: &str) -> Result<[Vec<(f64, f64)>; 2], String> {
+    if !valid(ticker) {
+        return Err("Invalid contract".into());
+    }
+    let v = get(db_path, &format!("{HOST}{ROOT}/markets/{ticker}/orderbook"), 0).await?;
+    let side = |k: &str| {
+        let mut xs: Vec<(f64, f64)> = v["orderbook_fp"][k].as_array().into_iter().flatten().filter_map(|x| Some((num(&x[0])?, num(&x[1])?))).collect();
+        xs.sort_by(|a, b| b.0.total_cmp(&a.0));
+        xs
+    };
+    Ok([side("yes_dollars"), side("no_dollars")])
+}
+
+#[derive(Clone, Debug)]
+pub struct Program {
+    pub ticker: String,
+    pub target: f64,
+    pub discount: f64,
+    pub reward: f64,
+    pub end: i64,
+}
+
+pub fn read_program(v: &Value) -> Option<Program> {
+    Some(Program {
+        ticker: v["market_ticker"].as_str().filter(|t| valid(t))?.into(),
+        target: num(&v["target_size_fp"]).filter(|t| *t > 0.0)?,
+        discount: num(&v["discount_factor_bps"])? / 10_000.0,
+        reward: num(&v["period_reward"])? / 10_000.0,
+        end: super::parse_utc(v["end_date"].as_str()?)?,
+    })
+}
+
+pub async fn programs(db_path: &Path) -> Result<Vec<Program>, String> {
+    let mut out = vec![];
+    let mut cursor = String::new();
+    for _ in 0..10 {
+        let v = get(db_path, &format!("{HOST}{ROOT}/incentive_programs?status=active&type=liquidity&limit=1000{}{cursor}", if cursor.is_empty() { "" } else { "&cursor=" }), 600).await?;
+        out.extend(v["incentive_programs"].as_array().ok_or("no incentive list")?.iter().filter_map(read_program));
+        cursor = v["next_cursor"].as_str().unwrap_or("").to_string();
+        if cursor.is_empty() {
+            break;
+        }
+    }
+    Ok(out)
+}
+
 pub async fn market(db_path: &Path, ticker: &str) -> Result<Market, String> {
     if !valid(ticker) {
         return Err("Invalid contract".into());
@@ -78,6 +146,7 @@ pub async fn market(db_path: &Path, ticker: &str) -> Result<Market, String> {
     read_market(&v["market"]).ok_or_else(|| "contract not readable".into())
 }
 
+#[derive(Clone)]
 pub struct Keys {
     pub id: String,
     pub pem: String,
@@ -92,6 +161,12 @@ fn sign(key: RsaPrivateKey, ts: u128, method: &str, path: &str) -> String {
     let path = path.split('?').next().unwrap_or(path);
     let sig = BlindedSigningKey::<Sha256>::new(key).sign_with_rng(&mut OsRng, format!("{ts}{method}{path}").as_bytes());
     base64::engine::general_purpose::STANDARD.encode(sig.to_bytes())
+}
+
+pub fn ws_headers(keys: &Keys) -> Result<Vec<(&'static str, String)>, String> {
+    let ts = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| e.to_string())?.as_millis();
+    let sig = sign(parse_key(&keys.pem)?, ts, "GET", "/trade-api/ws/v2");
+    Ok(vec![("kalshi-access-key", keys.id.trim().to_string()), ("kalshi-access-timestamp", ts.to_string()), ("kalshi-access-signature", sig)])
 }
 
 async fn call(keys: &Keys, method: Method, path: &str, body: Option<Value>) -> Result<Value, String> {
@@ -129,25 +204,50 @@ fn read_balance(v: &Value) -> Option<f64> {
     num(&v["balance_dollars"]).or_else(|| num(&v["balance"]).map(|cents| cents / 100.0)).filter(|b| *b >= 0.0)
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Style {
+    /// Rests at our price, never crosses, and Kalshi itself removes it at this
+    /// time, so a lost connection cannot leave it behind.
+    Rest(i64),
+    /// All of it now, or none.
+    AllNow,
+    /// Whatever is there now.
+    Now,
+}
+
 /// The book is quoted in Yes: buying No at 40¢ is offering Yes at 60¢.
-pub fn order_body(ticker: &str, id: &str, yes: bool, price: f64, contracts: u32) -> Value {
-    json!({
+pub fn order_body(ticker: &str, id: &str, yes: bool, price: f64, contracts: u32, style: Style) -> Value {
+    let mut v = json!({
         "ticker": ticker,
         "client_order_id": id,
         "side": if yes { "bid" } else { "ask" },
         "count": format!("{contracts}.00"),
         "price": format!("{:.4}", if yes { price } else { 1.0 - price }),
-        "time_in_force": "good_till_canceled",
+        "time_in_force": match style { Style::Rest(_) => "good_till_canceled", Style::AllNow => "fill_or_kill", Style::Now => "immediate_or_cancel" },
         "self_trade_prevention_type": "taker_at_cross",
-        "post_only": true,
-        "cancel_order_on_pause": true,
-    })
+    });
+    if let Style::Rest(until) = style {
+        v["expiration_time"] = json!(until);
+        v["post_only"] = json!(true);
+        v["cancel_order_on_pause"] = json!(true);
+    }
+    v
 }
 
-pub async fn place(keys: &Keys, ticker: &str, id: &str, yes: bool, price: f64, contracts: u32) -> Result<String, String> {
-    let v = call(keys, Method::POST, "/portfolio/events/orders", Some(order_body(ticker, id, yes, price, contracts))).await?;
+/// Sell a position at the best price there is, without ever opening a new one.
+pub async fn close(keys: &Keys, ticker: &str, id: &str, yes: bool, contracts: u32) -> Result<(u32, f64), String> {
+    let mut body = order_body(ticker, id, !yes, 0.99, contracts, Style::Now);
+    body["reduce_only"] = json!(true);
+    let v = call(keys, Method::POST, "/portfolio/events/orders", Some(body)).await?;
+    let filled = num(&v["fill_count"]).unwrap_or(0.0).floor() as u32;
+    let at = num(&v["average_fill_price"]).unwrap_or(0.0);
+    Ok((filled, if yes { at } else { 1.0 - at }))
+}
+
+pub async fn place(keys: &Keys, ticker: &str, id: &str, yes: bool, price: f64, contracts: u32, style: Style) -> Result<(String, u32), String> {
+    let v = call(keys, Method::POST, "/portfolio/events/orders", Some(order_body(ticker, id, yes, price, contracts, style))).await?;
     let order = if v["order"].is_object() { &v["order"] } else { &v };
-    order["order_id"].as_str().filter(|x| valid(x)).map(String::from).ok_or_else(|| "Kalshi returned no order id".into())
+    order["order_id"].as_str().filter(|x| valid(x)).map(|x| (x.to_string(), num(&order["fill_count"]).unwrap_or(0.0).floor() as u32)).ok_or_else(|| "Kalshi returned no order id".into())
 }
 
 pub struct OrderState {
@@ -197,9 +297,11 @@ mod tests {
 
     #[test]
     fn orders_rest_and_no_is_the_mirror_of_yes() {
-        let yes = order_body("T", "i", true, 0.51, 2);
+        let yes = order_body("T", "i", true, 0.51, 2, Style::Rest(99));
+        assert_eq!(yes["expiration_time"].as_i64(), Some(99));
+        assert!(order_body("T", "i", true, 0.51, 2, Style::AllNow)["post_only"].is_null());
         assert_eq!((yes["side"].as_str(), yes["price"].as_str(), yes["post_only"].as_bool()), (Some("bid"), Some("0.5100"), Some(true)));
-        let no = order_body("T", "i", false, 0.40, 2);
+        let no = order_body("T", "i", false, 0.40, 2, Style::Rest(99));
         assert_eq!((no["side"].as_str(), no["price"].as_str(), no["count"].as_str()), (Some("ask"), Some("0.6000"), Some("2.00")));
     }
 

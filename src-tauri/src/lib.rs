@@ -25,6 +25,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 pub mod bridge;
 pub mod db;
+pub mod engine;
 pub mod events;
 pub mod feeds;
 pub mod gate;
@@ -119,15 +120,16 @@ fn read_records(path: &PathBuf) -> Result<Vec<LedgerRecord>, String> {
 }
 
 #[tauri::command]
-fn ledger_append(
-    app: AppHandle,
-    lock: State<'_, LedgerLock>,
-    payload: String,
-) -> Result<LedgerRecord, String> {
+fn ledger_append(app: AppHandle, payload: String) -> Result<LedgerRecord, String> {
+    append_record(&app, payload)
+}
+
+fn append_record(app: &AppHandle, payload: String) -> Result<LedgerRecord, String> {
     serde_json::from_str::<serde_json::Value>(&payload)
         .map_err(|e| format!("payload is not JSON: {e}"))?;
+    let lock = app.state::<LedgerLock>();
     let _guard = lock.0.lock().map_err(|e| e.to_string())?;
-    let path = ledger_path(&app)?;
+    let path = ledger_path(app)?;
     let records = read_records(&path)?;
     let (seq, prev) = match records.last() {
         Some(r) => (r.seq + 1, r.hash.clone()),
@@ -515,12 +517,32 @@ fn kalshi_keys() -> Result<Option<feeds::kalshi::Keys>, String> {
     Ok(read("kalshi.key_id")?.zip(read("kalshi.private_key")?).map(|(id, pem)| feeds::kalshi::Keys { id, pem }))
 }
 
-/// One event pass at a time: two could both see room for the same order.
-static EVENTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+#[tauri::command]
+async fn crypto_report(app: AppHandle, coin: String, expected_move: Option<f64>, fee_each_way: f64, breakout: bool, robinhood: Option<f64>) -> Result<feeds::crypto::CryptoReport, String> {
+    let mut report = feeds::crypto::report(&db_path(&app)?, &coin, expected_move, fee_each_way, breakout).await?;
+    report.checks.extend(engine::crypto_checks(coin.trim_end_matches("-USD"), robinhood));
+    Ok(report)
+}
 
 #[tauri::command]
-async fn crypto_report(app: AppHandle, coin: String, expected_move: Option<f64>, fee_each_way: f64) -> Result<feeds::crypto::CryptoReport, String> {
-    feeds::crypto::report(&db_path(&app)?, &coin, expected_move, fee_each_way).await
+fn engine_config(config: engine::Config) {
+    engine::set_config(config);
+}
+
+#[tauri::command]
+fn engine_status(app: AppHandle) -> Result<engine::Status, String> {
+    engine::status(&db_path(&app)?)
+}
+
+/// Why new orders are stopped, or nothing.
+#[tauri::command]
+fn engine_halt() -> Option<String> {
+    engine::halt_reason(false)
+}
+
+#[tauri::command]
+fn record_fill(app: AppHandle, symbol: String, side: String, decided_ms: i64, mid: f64, price: f64, filled_ms: i64) -> Result<(), String> {
+    db::save_fill(&db::open(&db_path(&app)?)?, "robinhood", &symbol, &side, decided_ms, mid, price, filled_ms)
 }
 
 #[tauri::command]
@@ -530,14 +552,14 @@ async fn macro_data(app: AppHandle) -> Result<feeds::catalysts::Macro, String> {
 
 #[tauri::command]
 async fn events_cycle(app: AppHandle, live: bool, other_equity: f64, held: Vec<String>) -> Result<events::Report, String> {
-    let _one = EVENTS.lock().await;
+    let _one = events::LOCK.lock().await;
     let path = db_path(&app)?;
     events::cycle(&events::Desk { db: &path, live, keys: kalshi_keys()?, other_equity, held }).await
 }
 
 #[tauri::command]
 async fn events_propose(app: AppHandle, ticker: String, probability: f64, reason: String, live: bool, other_equity: f64, held: Vec<String>) -> Result<events::Report, String> {
-    let _one = EVENTS.lock().await;
+    let _one = events::LOCK.lock().await;
     let path = db_path(&app)?;
     let desk = events::Desk { db: &path, live, keys: kalshi_keys()?, other_equity, held };
     let market = feeds::kalshi::market(&path, &ticker).await?;
@@ -561,7 +583,9 @@ async fn event_markets(app: AppHandle, series: String) -> Result<Vec<feeds::kals
 
 #[tauri::command]
 async fn kalshi_check() -> Result<f64, String> {
-    feeds::kalshi::balance(&kalshi_keys()?.ok_or("Add your Kalshi key ID and private key first.")?).await
+    let keys = kalshi_keys()?;
+    engine::engine().set_keys(keys.clone());
+    feeds::kalshi::balance(&keys.ok_or("Add your Kalshi key ID and private key first.")?).await
 }
 
 // Independent preflight for the reviewed values. Broker credentials remain in the desktop flow.
@@ -586,6 +610,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             live_preflight,
             crypto_report,
+            engine_config,
+            engine_status,
+            engine_halt,
+            record_fill,
             macro_data,
             events_cycle,
             events_propose,
@@ -607,8 +635,32 @@ pub fn run() {
             bridge::bridge_start,
             bridge::bridge_reply
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running NOSHTOCK");
+        .setup(|app| {
+            engine::start(app.handle().clone())?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            // Closing the window while Autopilot runs only hides it. Cmd+Q quits.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if cfg!(target_os = "macos") && engine::engine().running() {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("error while running NOSHTOCK")
+        .run(|_app, event| match event {
+            tauri::RunEvent::Exit => engine::stop(),
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => {
+                if let Some(w) = _app.get_webview_window("main") {
+                    let _ = w.show();
+                    let _ = w.set_focus();
+                }
+            }
+            _ => {}
+        });
 }
 
 #[cfg(test)]

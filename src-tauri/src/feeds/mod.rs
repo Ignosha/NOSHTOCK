@@ -4,6 +4,7 @@
 pub mod catalysts;
 pub mod crypto;
 pub mod kalshi;
+pub mod shock_watcher;
 
 use crate::db;
 use std::path::Path;
@@ -42,6 +43,37 @@ pub async fn get_text(db_path: &Path, url: &str, ttl: i64) -> Result<String, Str
         db::cache(&db::open(db_path)?, url, &body, now())?;
     }
     Ok(body)
+}
+
+/// `2026-12-22T21:15:00Z`, with optional fraction or offset, to Unix seconds.
+pub fn parse_utc(s: &str) -> Option<i64> {
+    let n = |a: usize, b: usize| s.get(a..b)?.parse::<i64>().ok();
+    let (y, m, d, hh, mm, ss) = (n(0, 4)?, n(5, 7)?, n(8, 10)?, n(11, 13)?, n(14, 16)?, n(17, 19)?);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let tail = s.get(19..)?.trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
+    let offset = match tail {
+        "" | "Z" => 0,
+        t => (if t.starts_with('-') { -1 } else { 1 }) * (t.get(1..3)?.parse::<i64>().ok()? * 3600 + t.get(4..6)?.parse::<i64>().ok()? * 60),
+    };
+    // Days since 1970, counting years from March so leap days fall at the end.
+    let y = if m <= 2 { y - 1 } else { y };
+    let day_of_year = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
+    let days = 365 * y + y / 4 - y / 100 + y / 400 + day_of_year - 719_468;
+    Some(days * 86_400 + hh * 3600 + mm * 60 + ss - offset)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn reads_times() {
+        let p = super::parse_utc;
+        assert_eq!(p("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(p("2024-02-29T12:00:00Z"), Some(1_709_208_000));
+        assert_eq!(p("2026-12-22T21:15:00.123Z"), p("2026-12-22T16:15:00-05:00"));
+        assert_eq!(p("soon"), None);
+    }
 }
 
 /// Numbers arrive as JSON numbers or as strings, depending on the source.

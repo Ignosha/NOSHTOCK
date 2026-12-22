@@ -23,7 +23,10 @@ sha2 = "0.10"
 hex = "0.4"
 base64 = "0.22"
 rsa = "0.9"
-tokio = { version = "1", features = ["sync"] }
+tokio = { version = "1", features = ["sync", "time", "macros"] }
+tokio-tungstenite = { version = "0.24", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+futures-util = { version = "0.3", features = ["sink"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 
 # The OS credential store, selected per platform: keyring 3 compiles no

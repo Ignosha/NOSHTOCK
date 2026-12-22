@@ -1,6 +1,7 @@
 //! The numeric half of the gate: sizing, calibration, correlation and regime.
 //! Pure functions. A missing reading is `None`, and `None` is never a pass.
 
+use crate::engine::regime::Kind;
 use serde::Serialize;
 
 pub const MIN_ORDER: f64 = 1.0;
@@ -23,8 +24,25 @@ fn check(id: &str, label: &str, value: String, limit: &str, ok: bool, reason: &s
     Check { id: id.into(), label: label.into(), value, limit: limit.into(), ok, reason: reason.into() }
 }
 
+/// The most one trade may cost, or none when the account is too small for the $1 floor.
+pub fn max_trade(equity: f64) -> Option<f64> {
+    let cap = equity * 0.15;
+    (cap.is_finite() && cap >= MIN_ORDER).then_some(cap)
+}
+
+/// Kalshi's fee for taking a price, rounded up to the cent.
+pub fn taker_fee(price: f64, contracts: u32, multiplier: f64) -> f64 {
+    ceil_cent(0.07 * multiplier * f64::from(contracts) * price * (1.0 - price))
+}
+pub fn maker_fee(price: f64, contracts: u32) -> f64 {
+    ceil_cent(0.0175 * f64::from(contracts) * price * (1.0 - price))
+}
+fn ceil_cent(x: f64) -> f64 {
+    (x * 100.0 - 1e-9).ceil().max(0.0) / 100.0
+}
+
 /// Quarter-Kelly stake in dollars for a contract that costs `price` and pays 1.
-/// Between the $1 floor and 15% of equity; the cap widens to 25% above $100.
+/// Between the $1 floor and 15% of equity, so stakes grow and shrink with the account.
 pub fn stake(p: f64, price: f64, equity: f64) -> Option<f64> {
     if ![p, price, equity].iter().all(|x| x.is_finite()) || !(0.0..=1.0).contains(&p) || price <= 0.0 || price >= 1.0 || equity <= 0.0 {
         return None;
@@ -34,10 +52,7 @@ pub fn stake(p: f64, price: f64, equity: f64) -> Option<f64> {
     if fraction <= 0.0 {
         return None;
     }
-    let cap = equity * if equity < 100.0 { 0.15 } else { 0.25 };
-    if cap < MIN_ORDER {
-        return None;
-    }
+    let cap = max_trade(equity)?;
     Some((fraction * equity).clamp(MIN_ORDER, cap))
 }
 
@@ -81,6 +96,7 @@ pub fn doubled(ticker: &str, held: &[String]) -> Option<String> {
     held.iter().find(|h| h.to_ascii_uppercase().trim_end_matches("-USD") == coin).map(|h| format!("already holding {h}"))
 }
 
+#[derive(Clone, Copy)]
 pub struct CryptoReading {
     pub spread_bps: Option<f64>,
     /// Latest BTC price against the 20-period average of 4-hour closes.
@@ -89,16 +105,31 @@ pub struct CryptoReading {
     pub funding: Option<f64>,
     pub expected_move: Option<f64>,
     pub fee_each_way: f64,
+    /// Average cost of recent fills against the middle of the market.
+    pub slippage_bps: f64,
+    pub regime: Option<Kind>,
+    pub rsi: Option<f64>,
+    /// How far the day's volume-weighted price sits above the current one.
+    pub vwap_gap: Option<f64>,
+    pub is_btc: bool,
+    /// A volume breakout has its own signal and a nearer target.
+    pub breakout: bool,
 }
 
 pub fn crypto_checks(r: &CryptoReading) -> Vec<Check> {
     let pct = |x: f64| format!("{:.2}%", x * 100.0);
     let none = || "unfilled".to_string();
-    let cost = r.spread_bps.map(|s| s / 10_000.0 + 2.0 * r.fee_each_way);
+    let cost = r.spread_bps.map(|s| (s + 2.0 * r.slippage_bps.max(0.0)) / 10_000.0 + 2.0 * r.fee_each_way);
+    let reverting = r.regime == Some(Kind::MeanReverting) && !r.breakout;
+    let dip = r.rsi.is_some_and(|x| x < 30.0) && r.vwap_gap.is_some_and(|x| x > 0.0);
+    // In a sideways market the target is the average price, not a trend.
+    let expected = if reverting { r.vwap_gap } else { r.expected_move };
+    let times = if r.breakout { 2.0 } else { 3.0 };
     vec![
         check("cSpread", "Crypto spread", r.spread_bps.map_or_else(none, |s| format!("{s:.1} bps")), "≤ 15 bps", r.spread_bps.is_some_and(|s| (0.0..=MAX_SPREAD_BPS).contains(&s)), "Coinbase order book."),
-        check("cMove", "Move against cost", r.expected_move.zip(cost).map_or_else(none, |(m, c)| format!("{} vs {}", pct(m), pct(c))), "≥ 3× round trip", r.expected_move.zip(cost).is_some_and(|(m, c)| m >= 3.0 * c), "The target must pay for spread and both fees three times over."),
-        check("cTrend", "BTC 4-hour trend", r.btc_above_trend.map_or_else(none, |b| if b { "above" } else { "below" }.into()), "above 20-period average", r.btc_above_trend == Some(true), "Coins fall together when Bitcoin is falling."),
+        check("cMove", "Move against cost", expected.zip(cost).map_or_else(none, |(m, c)| format!("{} vs {}", pct(m), pct(c))), if r.breakout { "≥ 2× round trip" } else { "≥ 3× round trip" }, expected.zip(cost).is_some_and(|(m, c)| m >= times * c), "The target must pay for spread, both fees and recent slippage several times over."),
+        check("cRegime", "Market state", r.regime.map_or_else(none, |k| k.name().into()), "trending, or oversold in a range", r.regime.is_some_and(|k| k != Kind::Shock) && (!reverting || dip), "Shock stops new buys. In a sideways market only an oversold price below its daily average is bought."),
+        check("cTrend", "BTC 4-hour trend", r.btc_above_trend.map_or_else(none, |b| if b { "above" } else { "below" }.into()), "above 20-period average", r.btc_above_trend == Some(true) || (r.btc_above_trend.is_some() && reverting && r.is_btc), "Coins fall together when Bitcoin is falling."),
         check("cFunding", "Futures crowding", r.funding.map_or_else(none, |f| format!("{:.4}%/h", f * 100.0)), "≤ 0.01%/h", r.funding.is_some_and(|f| f <= 0.0001), "Kraken perpetual funding. High funding means buyers are crowded and over-leveraged."),
     ]
 }
@@ -119,8 +150,25 @@ pub fn high_in_range(forecast: f64, sd: f64, kind: &str, floor: Option<f64>, cap
     Some(p.clamp(0.0, 1.0))
 }
 
+/// The same for a day already under way. `seen` is the highest reading so far,
+/// which hourly reports can miss by about a degree; `rest` is the highest
+/// temperature still forecast.
+pub fn high_today(seen: f64, rest: f64, kind: &str, floor: Option<f64>, cap: Option<f64>) -> Option<f64> {
+    if !seen.is_finite() || !rest.is_finite() {
+        return None;
+    }
+    let at_most = |k: f64| (2.0 * normal_cdf(k + 0.5 - seen) - 1.0).max(0.0) * normal_cdf((k + 0.5 - rest) / 2.0);
+    let p = match kind {
+        "greater" => 1.0 - at_most(floor?),
+        "less" => at_most(cap? - 1.0),
+        "between" => at_most(cap?) - at_most(floor? - 1.0),
+        _ => return None,
+    };
+    Some(p.clamp(0.0, 1.0))
+}
+
 /// Abramowitz and Stegun 26.2.17, accurate to about 1e-7.
-fn normal_cdf(x: f64) -> f64 {
+pub fn normal_cdf(x: f64) -> f64 {
     let t = 1.0 / (1.0 + 0.2316419 * x.abs());
     let poly = t * (0.319381530 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))));
     let tail = (-x * x / 2.0).exp() / (2.0 * std::f64::consts::PI).sqrt() * poly;
@@ -136,30 +184,33 @@ pub struct Pick {
     pub edge: f64,
     pub stake: f64,
     pub contracts: u32,
+    /// A cheap contract worth at least 2.5 times its price.
+    pub tail: bool,
 }
 
 /// Choose a side, or say why not. The edge is measured against the ask, but the
 /// order rests one cent over the best bid and never crosses.
-pub fn pick(p_yes: f64, yes_bid: Option<f64>, yes_ask: Option<f64>, equity: f64) -> Result<Pick, String> {
+pub fn pick(p_yes: f64, yes_bid: Option<f64>, yes_ask: Option<f64>, equity: f64, hurdle: f64) -> Result<Pick, String> {
     let (bid, ask) = yes_bid.zip(yes_ask).ok_or("no live two-sided quote")?;
     if !(bid > 0.0 && ask < 1.0 && bid < ask) {
         return Err("no live two-sided quote".into());
     }
     let mut best: Option<Pick> = None;
     for (yes, p, b, a) in [(true, p_yes, bid, ask), (false, 1.0 - p_yes, 1.0 - ask, 1.0 - bid)] {
-        let edge = p - a;
-        if edge <= MIN_EDGE + 1e-9 {
+        let edge = p - a - hurdle;
+        let tail = (0.04 - 1e-9..=0.18 + 1e-9).contains(&a) && p - hurdle >= 2.5 * a;
+        if edge <= MIN_EDGE + 1e-9 && !tail {
             continue;
         }
         let rest = if b + 0.01 < a - 1e-9 { b + 0.01 } else { b };
         let price = (rest * 100.0).round() / 100.0;
-        let Some(s) = stake(p, price, equity) else { continue };
+        let Some(s) = (if tail { max_trade(equity).map(|_| MIN_ORDER) } else { stake(p, price, equity) }) else { continue };
         let contracts = (s / price + 1e-9).floor() as u32;
         if contracts == 0 || f64::from(contracts) * price > equity {
             continue;
         }
         if best.as_ref().map_or(true, |x| edge > x.edge) {
-            best = Some(Pick { yes, price, p, edge, stake: f64::from(contracts) * price, contracts });
+            best = Some(Pick { yes, price, p, edge, stake: f64::from(contracts) * price, contracts, tail });
         }
     }
     best.ok_or_else(|| "edge is not above 15 points on either side".into())
@@ -205,12 +256,19 @@ mod tests {
 
     #[test]
     fn missing_crypto_readings_never_pass() {
-        let blank = CryptoReading { spread_bps: None, btc_above_trend: None, funding: None, expected_move: None, fee_each_way: 0.0095 };
+        let blank = CryptoReading { spread_bps: None, btc_above_trend: None, funding: None, expected_move: None, fee_each_way: 0.0095, slippage_bps: 0.0, regime: None, rsi: None, vwap_gap: None, is_btc: true, breakout: false };
         assert!(crypto_checks(&blank).iter().all(|c| !c.ok));
-        let good = CryptoReading { spread_bps: Some(1.0), btc_above_trend: Some(true), funding: Some(0.00001), expected_move: Some(0.08), fee_each_way: 0.0095 };
+        let good = CryptoReading { spread_bps: Some(1.0), btc_above_trend: Some(true), funding: Some(0.00001), expected_move: Some(0.08), regime: Some(Kind::Trending), ..blank };
         assert!(crypto_checks(&good).iter().all(|c| c.ok));
-        let small = CryptoReading { expected_move: Some(0.04), ..good };
-        assert_eq!(crypto_checks(&small).iter().filter(|c| !c.ok).map(|c| c.id.as_str()).collect::<Vec<_>>(), ["cMove"]);
+        let bad = |r: &CryptoReading| crypto_checks(r).into_iter().filter(|c| !c.ok).map(|c| c.id).collect::<Vec<_>>();
+        assert_eq!(bad(&CryptoReading { expected_move: Some(0.04), ..good }), ["cMove"]);
+        assert!(bad(&CryptoReading { expected_move: Some(0.04), breakout: true, ..good }).is_empty());
+        assert_eq!(bad(&CryptoReading { expected_move: Some(0.04), breakout: true, slippage_bps: 20.0, ..good }), ["cMove"]);
+        assert_eq!(bad(&CryptoReading { regime: Some(Kind::Shock), ..good }), ["cRegime"]);
+        let range = CryptoReading { regime: Some(Kind::MeanReverting), rsi: Some(25.0), vwap_gap: Some(0.06), btc_above_trend: Some(false), ..good };
+        assert!(bad(&range).is_empty());
+        assert_eq!(bad(&CryptoReading { rsi: Some(50.0), ..range }), ["cRegime"]);
+        assert_eq!(bad(&CryptoReading { is_btc: false, ..range }), ["cTrend"]);
     }
 
     #[test]
@@ -222,17 +280,25 @@ mod tests {
         assert!((low + mid + high - 1.0).abs() < 1e-6);
         assert!((high_in_range(f, sd, "greater", Some(79.5), None).unwrap() - 0.5).abs() < 1e-6);
         assert_eq!(high_in_range(f, sd, "greater", None, None), None);
+        let today = |k: &str, a, b| high_today(80.0, 70.0, k, a, b).unwrap();
+        assert!((today("less", None, Some(79.0)) + today("between", Some(79.0), Some(82.0)) + today("greater", Some(82.0), None) - 1.0).abs() < 1e-6);
+        assert!(today("less", None, Some(80.0)) < 1e-6 && today("between", Some(80.0), Some(81.0)) > 0.8);
         assert_eq!(high_in_range(f, sd, "custom", Some(1.0), None), None);
     }
 
     #[test]
     fn picks_a_side_only_with_a_real_edge_and_never_crosses() {
-        let yes = pick(0.80, Some(0.50), Some(0.55), 10.0).unwrap();
+        let tail = pick(0.30, Some(0.08), Some(0.10), 10.0, 0.0).unwrap();
+        assert!(tail.tail && tail.yes && tail.contracts == 11);
+        assert!(pick(0.24, Some(0.08), Some(0.10), 10.0, 0.0).is_err());
+        assert!(pick(0.72, Some(0.50), Some(0.55), 10.0, 0.05).is_err());
+        assert_eq!((taker_fee(0.5, 1, 1.0), taker_fee(0.5, 100, 1.0), maker_fee(0.5, 1)), (0.02, 1.75, 0.01));
+        let yes = pick(0.80, Some(0.50), Some(0.55), 10.0, 0.0).unwrap();
         assert!(yes.yes && yes.price < 0.55 && yes.stake <= 1.5 + 1e-9);
-        let no = pick(0.10, Some(0.40), Some(0.45), 10.0).unwrap();
+        let no = pick(0.10, Some(0.40), Some(0.45), 10.0, 0.0).unwrap();
         assert!(!no.yes && no.price < 0.60);
-        assert!(pick(0.70, Some(0.50), Some(0.55), 10.0).is_err());
-        assert!(pick(0.90, None, Some(0.55), 10.0).is_err());
-        assert!(pick(0.90, Some(0.0), Some(0.55), 10.0).is_err());
+        assert!(pick(0.70, Some(0.50), Some(0.55), 10.0, 0.0).is_err());
+        assert!(pick(0.90, None, Some(0.55), 10.0, 0.0).is_err());
+        assert!(pick(0.90, Some(0.0), Some(0.55), 10.0, 0.0).is_err());
     }
 }

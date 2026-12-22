@@ -10,14 +10,15 @@ pub struct City {
     pub series: &'static str,
     pub name: &'static str,
     pub point: &'static str,
+    pub station: &'static str,
 }
 
 /// Coordinates of the weather stations these daily-high contracts settle on.
 pub const CITIES: [City; 4] = [
-    City { series: "KXHIGHNY", name: "New York", point: "40.7790,-73.9693" },
-    City { series: "KXHIGHMIA", name: "Miami", point: "25.7906,-80.3164" },
-    City { series: "KXHIGHCHI", name: "Chicago", point: "41.7842,-87.7553" },
-    City { series: "KXHIGHAUS", name: "Austin", point: "30.1945,-97.6699" },
+    City { series: "KXHIGHNY", name: "New York", point: "40.7790,-73.9693", station: "KNYC" },
+    City { series: "KXHIGHMIA", name: "Miami", point: "25.7906,-80.3164", station: "KMIA" },
+    City { series: "KXHIGHCHI", name: "Chicago", point: "41.7842,-87.7553", station: "KMDW" },
+    City { series: "KXHIGHAUS", name: "Austin", point: "30.1945,-97.6699", station: "KAUS" },
 ];
 
 /// Highest hourly forecast for one local date, only when that whole day is
@@ -37,6 +38,34 @@ pub fn read_high(v: &Value, date: &str) -> Option<f64> {
         return None;
     }
     temps.into_iter().reduce(f64::max)
+}
+
+/// The rest of today: its local date, the highest hour still forecast, and the
+/// UTC offset the forecast is written in.
+pub fn read_rest_of_today(v: &Value) -> Option<(String, f64, String)> {
+    let periods = v["properties"]["periods"].as_array()?;
+    let first = periods.first()?["startTime"].as_str()?;
+    let (day, offset) = (first.get(..10)?, first.get(19..)?);
+    let max = periods.iter().filter(|p| p["startTime"].as_str().is_some_and(|s| s.starts_with(day)) && p["temperatureUnit"].as_str() == Some("F")).filter_map(|p| num(&p["temperature"])).reduce(f64::max)?;
+    Some((day.into(), max, offset.into()))
+}
+
+/// Highest temperature (°F) the station has reported today, if it is reporting.
+pub fn read_observed(v: &Value, day: &str, offset: &str, at: i64) -> Option<f64> {
+    let midnight = super::parse_utc(&format!("{day}T00:00:00{offset}"))?;
+    let seen: Vec<(i64, f64)> = v["features"].as_array()?.iter().filter_map(|f| {
+        let p = &f["properties"];
+        Some((super::parse_utc(p["timestamp"].as_str()?)?, num(&p["temperature"]["value"])? * 1.8 + 32.0))
+    }).filter(|(t, _)| *t >= midnight && *t <= at + 600).collect();
+    if at - seen.iter().map(|x| x.0).max()? > 2 * 3600 {
+        return None; // the station has stopped reporting
+    }
+    seen.into_iter().map(|x| x.1).reduce(f64::max)
+}
+
+pub async fn observed(db_path: &Path, city: &City, day: &str, offset: &str) -> Option<f64> {
+    let v = get(db_path, &format!("https://api.weather.gov/stations/{}/observations?limit=200", city.station), 300).await.ok()?;
+    read_observed(&v, day, offset, super::now())
 }
 
 pub async fn forecast(db_path: &Path, city: &City) -> Result<Value, String> {
@@ -91,6 +120,20 @@ mod tests {
         assert_eq!(read_high(&v, "2026-12-22"), None);
         assert_eq!(read_high(&v, "2026-12-24"), None);
         assert_eq!(read_high(&json!({}), "2026-12-23"), None);
+    }
+
+    #[test]
+    fn reads_what_has_already_happened_today() {
+        let v = json!({"properties": {"periods": day("2026-12-22", 5, 50)}});
+        let (date, max, offset) = read_rest_of_today(&v).unwrap();
+        assert_eq!((date.as_str(), max, offset.as_str()), ("2026-12-22", 54.0, "-05:00"));
+        let obs = json!({"features": [
+            {"properties": {"timestamp": "2026-12-22T18:51:00+00:00", "temperature": {"value": 10.0}}},
+            {"properties": {"timestamp": "2026-12-22T17:51:00+00:00", "temperature": {"value": null}}},
+            {"properties": {"timestamp": "2026-12-22T03:51:00+00:00", "temperature": {"value": 30.0}}}]});
+        let at = crate::feeds::parse_utc("2026-12-22T19:30:00Z").unwrap();
+        assert_eq!(read_observed(&obs, "2026-12-22", "-05:00", at), Some(50.0));
+        assert_eq!(read_observed(&obs, "2026-12-22", "-05:00", at + 7200), None);
     }
 
     #[test]

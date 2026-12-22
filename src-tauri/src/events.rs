@@ -2,7 +2,8 @@
 //! live take the same path; live adds a real order at Kalshi.
 
 use crate::db::{self, Bet};
-use crate::feeds::{catalysts, kalshi, now};
+use crate::engine::{self, ws_state::now_ms};
+use crate::feeds::{catalysts, kalshi, kalshi::Style, now};
 use crate::gate;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -31,39 +32,55 @@ pub struct Report {
     pub changed: Vec<Bet>,
 }
 
-fn all(db: &Path) -> Result<Vec<Bet>, String> {
+pub fn all(db: &Path) -> Result<Vec<Bet>, String> {
     db::bets(&db::open(db)?)
 }
 fn save(db: &Path, b: &Bet) -> Result<(), String> {
     db::put_bet(&db::open(db)?, b)
 }
-fn history(db: &Path) -> Result<Vec<(f64, bool)>, String> {
-    db::history(&db::open(db)?)
+fn history(db: &Path, lag: bool) -> Result<Vec<(f64, bool)>, String> {
+    db::history(&db::open(db)?, lag)
 }
 
-fn active(b: &Bet) -> bool {
+pub fn active(b: &Bet) -> bool {
     matches!(b.state.as_str(), "sending" | "resting" | "filled" | "unknown")
 }
 
 pub fn paper_cash(bets: &[Bet]) -> f64 {
     let paper = || bets.iter().filter(|b| !b.live);
-    let tied: f64 = paper().filter(|b| active(b)).map(|b| f64::from(b.contracts) * b.price).sum();
+    let tied: f64 = paper().filter(|b| active(b)).map(|b| f64::from(b.contracts) * b.price + b.fee).sum();
     PAPER_START + paper().filter_map(|b| b.pnl).sum::<f64>() - tied
 }
 
-fn side(yes: bool) -> &'static str {
+/// Only one pass may place orders at a time: two could both see room for the same money.
+pub static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub fn side(yes: bool) -> &'static str {
     if yes { "YES" } else { "NO" }
+}
+
+/// Quotes are replaced often; predictions wait longer.
+fn rest_secs(kind: &str) -> i64 {
+    match kind {
+        "maker" => 60,
+        "farm" => 300,
+        _ => REST_SECS,
+    }
+}
+fn is_quote(b: &Bet) -> bool {
+    matches!(b.kind.as_str(), "maker" | "farm")
 }
 
 /// Apply what the market says now to one prediction. Returns true if it changed.
 pub fn update(b: &mut Bet, m: &kalshi::Market, at: i64) -> bool {
-    if b.won.is_some() {
+    if b.won.is_some() || b.state == "closed" {
         return false;
     }
     if matches!(m.status.as_str(), "determined" | "finalized" | "settled") && matches!(m.result.as_str(), "yes" | "no") {
         let won = (m.result == "yes") == b.yes;
+        let fee = if b.contracts > 0 { b.fee * f64::from(b.filled) / f64::from(b.contracts) } else { 0.0 };
         b.won = Some(won);
-        b.pnl = Some(f64::from(b.filled) * if won { 1.0 - b.price } else { -b.price });
+        b.pnl = Some(f64::from(b.filled) * if won { 1.0 - b.price } else { -b.price } - fee);
         b.state = "resolved".into();
         b.resolved_at = Some(at);
         return true;
@@ -76,7 +93,7 @@ pub fn update(b: &mut Bet, m: &kalshi::Market, at: i64) -> bool {
             b.filled = b.contracts;
             return true;
         }
-        if at - b.placed_at > REST_SECS {
+        if at - b.placed_at > rest_secs(&b.kind) {
             b.state = "cancelled".into();
             return true;
         }
@@ -84,27 +101,53 @@ pub fn update(b: &mut Bet, m: &kalshi::Market, at: i64) -> bool {
     false
 }
 
-async fn settle(d: &Desk<'_>, r: &mut Report) -> Result<(), String> {
-    for mut b in all(d.db)?.into_iter().filter(|b| b.won.is_none()) {
+/// Save a changed bet. A quote that never filled leaves nothing worth keeping.
+fn store(d: &Desk<'_>, b: Bet, r: &mut Report) -> Result<(), String> {
+    if is_quote(&b) && b.state == "cancelled" && b.filled == 0 {
+        return db::delete_bet(&db::open(d.db)?, &b.id);
+    }
+    save(d.db, &b)?;
+    r.log.push(match b.won {
+        Some(w) => format!("{} {}: {} · ${:.2}", side(b.yes), b.ticker, if w { "won" } else { "lost" }, b.pnl.unwrap_or(0.0)),
+        None => format!("{} {}: {}", side(b.yes), b.ticker, b.state),
+    });
+    r.changed.push(b);
+    Ok(())
+}
+
+fn record_fill(d: &Desk<'_>, b: &Bet) {
+    if let (true, Some(mid)) = (b.live && b.filled > 0, b.mid) {
+        let _ = db::open(d.db).and_then(|c| db::save_fill(&c, "kalshi", &b.ticker, "buy", b.decided_ms, mid, b.price, now_ms()));
+    }
+}
+
+/// Bring open bets up to date. `quick` looks only at resting orders.
+pub async fn settle(d: &Desk<'_>, r: &mut Report, quick: bool) -> Result<(), String> {
+    let open = all(d.db)?.into_iter().filter(|b| b.won.is_none() && b.state != "closed" && (!quick || b.state == "resting"));
+    for mut b in open.collect::<Vec<_>>() {
         let mut changed = false;
         if let (true, "resting", Some(keys), Some(id)) = (b.live, b.state.as_str(), &d.keys, b.order_id.clone()) {
-            match kalshi::order(keys, &id).await {
-                Ok(o) => {
-                    let mut open = o.open;
-                    if open && now() - b.placed_at > REST_SECS {
-                        match kalshi::cancel(keys, &id, &b.ticker).await {
-                            Ok(()) => open = false,
-                            Err(e) => r.log.push(format!("{}: could not cancel: {e}", b.ticker)),
-                        }
-                    }
-                    if o.filled != b.filled || !open {
-                        b.filled = o.filled;
-                        if !open {
-                            b.state = if o.filled > 0 { "filled" } else { "cancelled" }.into();
-                        }
-                        changed = true;
-                    }
+            let mut read = kalshi::order(keys, &id).await;
+            if read.as_ref().is_ok_and(|o| o.open) && now() - b.placed_at > rest_secs(&b.kind) {
+                match kalshi::cancel(keys, &id, &b.ticker).await {
+                    // Read it again: it may have filled just before the cancel.
+                    Ok(()) => read = kalshi::order(keys, &id).await,
+                    Err(e) => r.log.push(format!("{}: could not cancel: {e}", b.ticker)),
                 }
+            }
+            match read {
+                Ok(o) if o.filled != b.filled || !o.open => {
+                    let first = b.filled == 0;
+                    b.filled = o.filled;
+                    if !o.open {
+                        b.state = if o.filled > 0 { "filled" } else { "cancelled" }.into();
+                    }
+                    if first {
+                        record_fill(d, &b);
+                    }
+                    changed = true;
+                }
+                Ok(_) => {}
                 Err(e) => r.log.push(format!("{}: {e}", b.ticker)),
             }
         }
@@ -113,31 +156,59 @@ async fn settle(d: &Desk<'_>, r: &mut Report) -> Result<(), String> {
             Err(e) => r.log.push(format!("{}: {e}", b.ticker)),
         }
         if changed {
-            save(d.db, &b)?;
-            r.log.push(match b.won {
-                Some(w) => format!("{} {}: {} · ${:.2}", side(b.yes), b.ticker, if w { "won" } else { "lost" }, b.pnl.unwrap_or(0.0)),
-                None => format!("{} {}: {}", side(b.yes), b.ticker, b.state),
-            });
-            r.changed.push(b);
+            store(d, b, r)?;
         }
     }
     Ok(())
 }
 
-/// Reasons not to add a prediction that do not depend on its price.
-pub fn refuse(bets: &[Bet], m: &kalshi::Market, live: bool, held: &[String], total: f64, at: i64) -> Option<String> {
+/// Cancel every resting order at once. Returns how many were cancelled and how many could not be.
+pub async fn cancel_resting(path: &Path, keys: Option<kalshi::Keys>) -> Result<(usize, usize), String> {
+    let (live, paper): (Vec<Bet>, Vec<Bet>) = all(path)?.into_iter().filter(|b| b.state == "resting").partition(|b| b.live);
+    let sent = live.iter().map(|b| {
+        let keys = keys.clone();
+        async move {
+            match (&keys, &b.order_id) {
+                (Some(k), Some(id)) => kalshi::cancel(k, id, &b.ticker).await.is_ok(),
+                _ => false,
+            }
+        }
+    });
+    let done = futures_util::future::join_all(sent).await.into_iter().filter(|ok| *ok).count();
+    let papers = paper.len();
+    for mut b in paper {
+        if is_quote(&b) {
+            db::delete_bet(&db::open(path)?, &b.id)?;
+        } else {
+            b.state = "cancelled".into();
+            save(path, &b)?;
+        }
+    }
+    Ok((done + papers, live.len() - done))
+}
+
+/// Reasons not to add a bet that do not depend on its price.
+pub fn refuse(bets: &[Bet], m: &kalshi::Market, kind: &str, live: bool, held: &[String], total: f64, at: i64) -> Option<String> {
     if m.status != "active" && m.status != "open" {
         return Some(format!("market is {}", if m.status.is_empty() { "unknown" } else { &m.status }));
     }
-    if bets.iter().any(|b| b.event == m.event) {
-        return Some("already predicted this event".into());
+    let same = || bets.iter().filter(|b| b.live == live);
+    // Both sides of one market belong together when making a spread.
+    if same().any(|b| b.event == m.event && ((active(b) && !(kind == "maker" && b.kind == "maker")) || matches!(b.kind.as_str(), "forecast" | "tail"))) {
+        return Some("already have a bet on this event".into());
     }
     if let Some(why) = gate::doubled(&m.ticker, held) {
         return Some(why);
     }
-    let same = || bets.iter().filter(|b| b.live == live);
-    if same().filter(|b| active(b)).count() >= MAX_OPEN {
-        return Some(format!("{MAX_OPEN} predictions are already open"));
+    let most = match kind {
+        "forecast" => MAX_OPEN,
+        "tail" => 3,
+        "lag" => 2,
+        "farm" => 1,
+        _ => usize::MAX,
+    };
+    if same().filter(|b| active(b) && b.kind == kind).count() >= most {
+        return Some(format!("{most} {kind} bets are already open"));
     }
     if same().any(|b| b.state == "unknown") {
         return Some("an earlier order was never confirmed; check Kalshi".into());
@@ -149,37 +220,98 @@ pub fn refuse(bets: &[Bet], m: &kalshi::Market, live: bool, held: &[String], tot
     None
 }
 
-pub async fn consider(d: &Desk<'_>, m: &kalshi::Market, p_yes: f64, source: &str, r: &mut Report) -> Result<String, String> {
-    if !p_yes.is_finite() || !(0.0..=1.0).contains(&p_yes) {
-        return Err("probability must be between 0 and 1".into());
-    }
-    let bets = all(d.db)?;
-    let cash = if d.live { kalshi::balance(d.keys.as_ref().ok_or("Kalshi is not connected")?).await? } else { paper_cash(&bets) };
-    let total = d.other_equity.max(0.0) + cash;
-    if let Some(why) = refuse(&bets, m, d.live, &d.held, total, now()) {
-        return Ok(format!("NO-GO {}: {why}", m.ticker));
-    }
-    let p = gate::calibrate(p_yes, gate::trust(&history(d.db)?));
-    let pick = match gate::pick(p, m.yes_bid, m.yes_ask, total) {
-        Ok(x) if x.stake <= cash + 1e-9 => x,
-        Ok(x) => return Ok(format!("NO-GO {}: needs ${:.2}, ${cash:.2} available", m.ticker, x.stake)),
-        Err(why) => return Ok(format!("NO-GO {}: {why}", m.ticker)),
+/// Sell a position straight away, used when an arbitrage is missing a leg.
+pub async fn flatten(d: &Desk<'_>, mut b: Bet, r: &mut Report) -> Result<(), String> {
+    let (sold, price) = if b.live {
+        let keys = d.keys.as_ref().ok_or("Kalshi is not connected")?;
+        kalshi::close(keys, &b.ticker, &format!("{}-x", b.id), b.yes, b.filled).await?
+    } else {
+        let m = kalshi::market(d.db, &b.ticker).await?;
+        match if b.yes { m.yes_bid } else { m.yes_ask.map(|a| 1.0 - a) } {
+            Some(p) => (b.filled, p),
+            None => (0, 0.0),
+        }
     };
+    if sold < b.filled {
+        // Whatever could not be sold stays on the books and settles normally.
+        r.log.push(format!("{}: sold {sold} of {}, still holding the rest", b.ticker, b.filled));
+        return Ok(());
+    }
+    b.pnl = Some(f64::from(sold) * (price - b.price) - b.fee - gate::taker_fee(price, sold, 1.0));
+    b.state = "closed".into();
+    b.resolved_at = Some(now());
+    store(d, b, r)
+}
+
+/// Money free for bets, and the whole account they are sized against.
+pub async fn funds(d: &Desk<'_>, bets: &[Bet]) -> Result<(f64, f64), String> {
+    let cash = if d.live { kalshi::balance(d.keys.as_ref().ok_or("Kalshi is not connected")?).await? } else { paper_cash(bets) };
+    Ok((cash, d.other_equity.max(0.0) + cash))
+}
+
+/// Extra edge asked for because of what recent fills really cost.
+pub fn hurdle(path: &Path) -> f64 {
+    2.0 * db::open(path).ok().and_then(|c| db::slippage(&c, "kalshi")).unwrap_or(0.0).max(0.0) / 10_000.0
+}
+
+pub struct Order<'a> {
+    pub kind: &'a str,
+    pub yes: bool,
+    pub price: f64,
+    pub contracts: u32,
+    pub p_raw: f64,
+    pub p_used: f64,
+    pub source: &'a str,
+    /// Take the price now, all or none if `whole`; otherwise rest at it.
+    pub take: Option<bool>,
+}
+
+/// Place one bet: the only way an order reaches Kalshi.
+pub async fn submit(d: &Desk<'_>, m: &kalshi::Market, o: Order<'_>, r: &mut Report) -> Result<Bet, String> {
+    if let Some(why) = engine::halt_reason(d.live) {
+        return Err(why);
+    }
+    let (resting_pays, multiplier) = kalshi::series_fee(d.db, &m.ticker).await?;
+    let fee = match o.take {
+        Some(_) => gate::taker_fee(o.price, o.contracts, multiplier),
+        None if resting_pays => gate::maker_fee(o.price, o.contracts),
+        None => 0.0,
+    };
+    let pulls = engine::pulls();
+    let ms = now_ms();
+    let mid = m.yes_bid.zip(m.yes_ask).map(|(b, a)| (a + b) / 2.0).map(|x| if o.yes { x } else { 1.0 - x });
     let mut b = Bet {
-        id: hex::encode(&Sha256::digest(format!("{}|{}|{}", m.ticker, d.live, now()).as_bytes())[..16]),
-        ticker: m.ticker.clone(), event: m.event.clone(), title: m.title.clone(), live: d.live, yes: pick.yes, price: pick.price, contracts: pick.contracts,
-        p_raw: if pick.yes { p_yes } else { 1.0 - p_yes }, p_used: pick.p, source: source.chars().take(300).collect(), placed_at: now(),
-        state: "resting".into(), order_id: None, filled: 0, won: None, pnl: None, resolved_at: None,
+        id: hex::encode(&Sha256::digest(format!("{}|{}|{}|{}|{ms}", m.ticker, d.live, o.kind, o.yes).as_bytes())[..16]),
+        ticker: m.ticker.clone(), event: m.event.clone(), title: m.title.clone(), live: d.live, yes: o.yes, price: o.price, contracts: o.contracts,
+        p_raw: o.p_raw, p_used: o.p_used, source: o.source.chars().take(300).collect(), placed_at: now(),
+        state: "resting".into(), order_id: None, filled: 0, won: None, pnl: None, resolved_at: None, kind: o.kind.into(), fee, mid, decided_ms: ms,
     };
     if d.live {
         // Recorded before it is sent, so a lost reply can never lead to a second order.
         b.state = "sending".into();
         save(d.db, &b)?;
         let keys = d.keys.as_ref().ok_or("Kalshi is not connected")?;
-        match kalshi::place(keys, &b.ticker, &b.id, b.yes, b.price, b.contracts).await {
-            Ok(id) => {
+        let style = match o.take {
+            Some(true) => Style::AllNow,
+            Some(false) => Style::Now,
+            None => Style::Rest(now() + rest_secs(o.kind) + 30),
+        };
+        match kalshi::place(keys, &b.ticker, &b.id, b.yes, b.price, b.contracts, style).await {
+            Ok((id, filled)) => {
+                b.filled = filled;
+                b.state = match (o.take, filled) {
+                    (None, _) => "resting",
+                    (_, 0) => "cancelled",
+                    _ => "filled",
+                }.into();
+                // News may have broken while the order was on its way.
+                if o.take.is_none() && (engine::pulls() != pulls || engine::halt_reason(true).is_some()) {
+                    let _ = kalshi::cancel(keys, &id, &b.ticker).await;
+                }
                 b.order_id = Some(id);
-                b.state = "resting".into();
+                if b.filled > 0 {
+                    record_fill(d, &b);
+                }
             }
             Err(e) => {
                 // A 4xx is a clear refusal. Anything else may have gone through.
@@ -187,54 +319,107 @@ pub async fn consider(d: &Desk<'_>, m: &kalshi::Market, p_yes: f64, source: &str
                 r.log.push(format!("{}: {e}", b.ticker));
             }
         }
+    } else if o.take.is_some() {
+        b.state = "filled".into();
+        b.filled = b.contracts;
     }
     save(d.db, &b)?;
-    let line = format!("{} {} {}× {} at {:.0}¢ · estimate {:.0}% · {}", if d.live { "LIVE" } else { "PAPER" }, side(b.yes), b.contracts, b.ticker, b.price * 100.0, b.p_used * 100.0, b.state);
-    r.log.push(line.clone());
-    r.changed.push(b);
-    Ok(line)
+    r.log.push(line(&b));
+    r.changed.push(b.clone());
+    Ok(b)
 }
 
-/// Daily-high contracts priced from the National Weather Service forecast.
-async fn weather(d: &Desk<'_>, r: &mut Report) -> Result<(), String> {
+fn line(b: &Bet) -> String {
+    format!("{} {} {}× {} at {:.0}¢ · {} · {}", if b.live { "LIVE" } else { "PAPER" }, side(b.yes), b.contracts, b.ticker, b.price * 100.0, b.kind, b.state)
+}
+
+/// Judge one probability and place it if it passes. Returns what happened.
+pub async fn consider(d: &Desk<'_>, m: &kalshi::Market, p_yes: f64, source: &str, r: &mut Report) -> Result<String, String> {
+    if !p_yes.is_finite() || !(0.0..=1.0).contains(&p_yes) {
+        return Err("probability must be between 0 and 1".into());
+    }
+    let bets = all(d.db)?;
+    let (cash, total) = funds(d, &bets).await?;
+    let p = gate::calibrate(p_yes, gate::trust(&history(d.db, false)?));
+    let pick = match gate::pick(p, m.yes_bid, m.yes_ask, total, hurdle(d.db)) {
+        Ok(x) if x.stake <= cash + 1e-9 => x,
+        Ok(x) => return Ok(format!("NO-GO {}: needs ${:.2}, ${cash:.2} available", m.ticker, x.stake)),
+        Err(why) => return Ok(format!("NO-GO {}: {why}", m.ticker)),
+    };
+    let kind = if pick.tail { "tail" } else { "forecast" };
+    if let Some(why) = refuse(&bets, m, kind, d.live, &d.held, total, now()) {
+        return Ok(format!("NO-GO {}: {why}", m.ticker));
+    }
+    let order = Order { kind, yes: pick.yes, price: pick.price, contracts: pick.contracts, p_raw: if pick.yes { p_yes } else { 1.0 - p_yes }, p_used: pick.p, source, take: None };
+    Ok(match submit(d, m, order, r).await {
+        Ok(b) => line(&b),
+        Err(why) => format!("NO-GO {}: {why}", m.ticker),
+    })
+}
+
+pub fn lag_trust(path: &Path) -> Result<f64, String> {
+    Ok(gate::trust(&history(path, true)?))
+}
+
+pub struct Priced {
+    pub series: &'static str,
+    pub market: kalshi::Market,
+    pub p: f64,
+    pub today: bool,
+}
+
+/// Every open daily-high contract with a probability from official weather data.
+pub async fn weather(path: &Path) -> (Vec<Priced>, Vec<String>) {
+    let (mut out, mut errors) = (vec![], vec![]);
     for city in &catalysts::CITIES {
         let found = async {
-            let forecast = catalysts::forecast(d.db, city).await?;
-            let done: Vec<String> = all(d.db)?.into_iter().map(|b| b.event).collect();
-            let mut best: Option<(f64, f64, kalshi::Market)> = None;
-            for m in kalshi::open_markets(d.db, city.series).await? {
-                if done.contains(&m.event) {
+            let forecast = catalysts::forecast(path, city).await?;
+            let today = catalysts::read_rest_of_today(&forecast);
+            let seen = match &today {
+                Some((day, _, offset)) => catalysts::observed(path, city, day, offset).await,
+                None => None,
+            };
+            let mut xs = vec![];
+            for m in kalshi::open_markets(path, city.series).await? {
+                let Some(day) = kalshi::event_date(&m.event) else { continue };
+                let (p, is_today) = if let Some(high) = catalysts::read_high(&forecast, &day) {
+                    (gate::high_in_range(high, FORECAST_SD, &m.kind, m.floor, m.cap), false)
+                } else if let (Some((d, rest, _)), Some(seen)) = (&today, seen) {
+                    (if *d == day { gate::high_today(seen, *rest, &m.kind, m.floor, m.cap) } else { None }, true)
+                } else {
                     continue;
-                }
-                let Some(high) = kalshi::event_date(&m.event).and_then(|day| catalysts::read_high(&forecast, &day)) else { continue };
-                let Some(p) = gate::high_in_range(high, FORECAST_SD, &m.kind, m.floor, m.cap) else { continue };
-                let (Some(bid), Some(ask)) = (m.yes_bid, m.yes_ask) else { continue };
-                let edge = (p - ask).max(bid - p);
-                if edge > gate::MIN_EDGE && best.as_ref().map_or(true, |x| edge > x.0) {
-                    best = Some((edge, p, m));
+                };
+                if let Some(p) = p {
+                    xs.push(Priced { series: city.series, market: m, p, today: is_today });
                 }
             }
-            Ok::<_, String>(best)
+            Ok::<_, String>(xs)
         }
         .await;
         match found {
-            Ok(Some((_, p, m))) => {
-                let line = consider(d, &m, p, "National Weather Service hourly forecast", r).await?;
-                if line.starts_with("NO-GO") {
-                    r.log.push(line);
-                }
-            }
-            Ok(None) => {}
-            Err(e) => r.log.push(format!("{} weather: {e}", city.name)),
+            Ok(xs) => out.extend(xs),
+            Err(e) => errors.push(format!("{} weather: {e}", city.name)),
         }
     }
-    Ok(())
+    (out, errors)
 }
 
 pub async fn cycle(d: &Desk<'_>) -> Result<Report, String> {
     let mut r = Report::default();
-    settle(d, &mut r).await?;
-    weather(d, &mut r).await?;
+    settle(d, &mut r, false).await?;
+    let (priced, errors) = weather(d.db).await;
+    r.log.extend(errors);
+    let taken: Vec<String> = all(d.db)?.into_iter().map(|b| b.event).collect();
+    let edge = |x: &Priced| x.market.yes_bid.zip(x.market.yes_ask).map_or(-1.0, |(b, a)| (x.p - a).max(b - x.p));
+    for city in &catalysts::CITIES {
+        let best = priced.iter().filter(|x| x.series == city.series && !taken.contains(&x.market.event) && edge(x) > gate::MIN_EDGE).max_by(|a, b| edge(a).total_cmp(&edge(b)));
+        if let Some(x) = best {
+            let line = consider(d, &x.market, x.p, "National Weather Service forecast and station readings", &mut r).await?;
+            if line.starts_with("NO-GO") {
+                r.log.push(line);
+            }
+        }
+    }
     Ok(r)
 }
 
@@ -250,7 +435,7 @@ pub struct State {
 
 pub fn state(path: &Path) -> Result<State, String> {
     let bets = all(path)?;
-    let h = history(path)?;
+    let h = history(path, false)?;
     let recent = &h[h.len().saturating_sub(gate::CALIBRATION_WINDOW)..];
     Ok(State { brier: gate::brier(recent), trust: gate::trust(&h), resolved: h.len(), paper_cash: paper_cash(&bets), live_pnl: bets.iter().filter(|b| b.live).filter_map(|b| b.pnl).sum(), bets })
 }
@@ -260,10 +445,10 @@ mod tests {
     use super::*;
 
     fn market(status: &str, result: &str, bid: f64, ask: f64) -> kalshi::Market {
-        kalshi::Market { ticker: "KXBTCD-X-T1".into(), event: "KXBTCD-X".into(), title: "t".into(), yes_bid: Some(bid), yes_ask: Some(ask), kind: "greater".into(), floor: None, cap: None, status: status.into(), result: result.into() }
+        kalshi::Market { ticker: "KXBTCD-X-T1".into(), event: "KXBTCD-X".into(), title: "t".into(), yes_bid: Some(bid), yes_ask: Some(ask), kind: "greater".into(), floor: None, cap: None, status: status.into(), result: result.into(), bid_size: 9.0, ask_size: 9.0, close: 0 }
     }
     fn bet(yes: bool) -> Bet {
-        Bet { id: "a".into(), ticker: "KXBTCD-X-T1".into(), event: "E".into(), title: "t".into(), live: false, yes, price: 0.4, contracts: 3, p_raw: 0.7, p_used: 0.7, source: "s".into(), placed_at: 100, state: "resting".into(), order_id: None, filled: 0, won: None, pnl: None, resolved_at: None }
+        Bet { id: "a".into(), ticker: "KXBTCD-X-T1".into(), event: "E".into(), title: "t".into(), live: false, yes, price: 0.4, contracts: 3, p_raw: 0.7, p_used: 0.7, source: "s".into(), placed_at: 100, state: "resting".into(), order_id: None, filled: 0, won: None, pnl: None, resolved_at: None, kind: "forecast".into(), fee: 0.0, mid: None, decided_ms: 0 }
     }
 
     #[test]
@@ -280,6 +465,12 @@ mod tests {
         let mut old = bet(true);
         assert!(update(&mut old, &market("active", "", 0.41, 0.45), 100 + REST_SECS + 1));
         assert_eq!(old.state, "cancelled");
+        let mut quote = Bet { kind: "maker".into(), fee: 0.03, ..bet(true) };
+        assert!(update(&mut quote.clone(), &market("active", "", 0.41, 0.45), 161));
+        quote.filled = 3;
+        quote.state = "filled".into();
+        assert!(update(&mut quote, &market("finalized", "no", 0.0, 0.0), 300));
+        assert!((quote.pnl.unwrap() + 1.23).abs() < 1e-9);
         assert!(update(&mut old, &market("finalized", "no", 0.0, 0.0), 9999));
         assert_eq!((old.won, old.pnl), (Some(false), Some(0.0)));
     }
@@ -287,19 +478,19 @@ mod tests {
     #[test]
     fn refuses_repeats_double_risk_and_bad_days() {
         let m = market("active", "", 0.4, 0.5);
-        assert_eq!(refuse(&[], &m, false, &[], 10.0, 1000), None);
-        assert!(refuse(&[], &market("closed", "", 0.4, 0.5), false, &[], 10.0, 1000).is_some());
-        assert!(refuse(&[], &m, false, &["BTC-USD".into()], 10.0, 1000).is_some());
+        assert_eq!(refuse(&[], &m, "forecast", false, &[], 10.0, 1000), None);
+        assert!(refuse(&[], &market("closed", "", 0.4, 0.5), "forecast", false, &[], 10.0, 1000).is_some());
+        assert!(refuse(&[], &m, "forecast", false, &["BTC-USD".into()], 10.0, 1000).is_some());
         let mut same = bet(true);
         same.event = m.event.clone();
-        assert!(refuse(&[same], &m, false, &[], 10.0, 1000).is_some());
-        assert!(refuse(&vec![bet(true); MAX_OPEN], &m, false, &[], 10.0, 1000).is_some());
+        assert!(refuse(&[same], &m, "forecast", false, &[], 10.0, 1000).is_some());
+        assert!(refuse(&vec![bet(true); MAX_OPEN], &m, "forecast", false, &[], 10.0, 1000).is_some());
         let mut lost = bet(true);
         (lost.state, lost.pnl, lost.resolved_at) = ("resolved".into(), Some(-1.2), Some(900));
-        assert!(refuse(&[lost.clone()], &m, false, &[], 10.0, 1000).is_some());
-        assert_eq!(refuse(&[lost], &m, true, &[], 10.0, 1000), None);
+        assert!(refuse(&[lost.clone()], &m, "forecast", false, &[], 10.0, 1000).is_some());
+        assert_eq!(refuse(&[lost], &m, "forecast", true, &[], 10.0, 1000), None);
         let mut lost_reply = bet(true);
         (lost_reply.live, lost_reply.state) = (true, "unknown".into());
-        assert!(refuse(&[lost_reply], &m, true, &[], 10.0, 1000).is_some());
+        assert!(refuse(&[lost_reply], &m, "forecast", true, &[], 10.0, 1000).is_some());
     }
 }
