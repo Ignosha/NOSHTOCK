@@ -8,10 +8,10 @@
 import { useCallback, useState } from "react";
 import { LineChart } from "../components/Chart";
 import { Reveal, Roll, fmt, tone, useAsync, useTick } from "../components/ui";
-import { robinhood } from "../lib/broker/robinhood";
+import { rhAccounts, robinhood } from "../lib/broker/robinhood";
 import { getQuotes, getSeries } from "../lib/market/yahoo";
 import { isDesktop } from "../lib/native";
-import { store } from "../lib/settings";
+import { settingsAfterLogin, store } from "../lib/settings";
 
 const TAPE = ["SPY", "QQQ", "NVDA", "AAPL", "MSFT", "TSLA", "BTC-USD", "ETH-USD"];
 
@@ -28,7 +28,11 @@ export default function Login() {
     setErr("");
     try {
       if (robinhood.state !== "connected") await robinhood.connect();
-      store.saveSettings({ ...store.settings(), venue: "paper", autonomy: "observe", rhAccount: "", rhRhsAccount: "" });
+      const eligible = await robinhood.accounts().then(
+        (r) => rhAccounts(r).filter((a) => a.agentic_allowed).map((a) => a.account_number),
+        () => null,
+      );
+      store.saveSettings(settingsAfterLogin(store.settings(), eligible));
       store.setSession({ via: "robinhood", at: Date.now() });
     } catch (e) {
       setErr((e as Error).message);

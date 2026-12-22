@@ -67,6 +67,17 @@ function read<T>(key: string, fallback: T): T {
   }
 }
 
+/**
+ * Settings after a Robinhood sign-in. The same account keeps its venue and
+ * autonomy. A different login never inherits the old account, and a list that
+ * could not be read keeps the choice but drops to Paper until it is confirmed.
+ */
+export function settingsAfterLogin(s: Settings, eligible: string[] | null): Settings {
+  if (s.rhAccount && eligible?.includes(s.rhAccount)) return s;
+  const paper: Settings = { ...s, venue: "paper", autonomy: "observe" };
+  return eligible ? { ...paper, rhAccount: "", rhRhsAccount: "" } : paper;
+}
+
 export const store = {
   session(): Session {
     try {

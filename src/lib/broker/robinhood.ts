@@ -15,6 +15,7 @@ import { netFetch } from "../http";
 import { OAUTH_REDIRECT, oauthListen, openExternal, secrets, type OAuthCallback } from "../native";
 
 export const ROBINHOOD_MCP_URL = "https://agent.robinhood.com/mcp/trading";
+export const KEYCHAIN_LOCKED = "Your saved Robinhood sign-in could not be read from the macOS keychain. Reopen NOSHTOCK and choose Always Allow when macOS asks.";
 const S_CLIENT = "robinhood.mcp.client";
 const S_TOKENS = "robinhood.mcp.tokens";
 
@@ -122,6 +123,8 @@ export class RobinhoodMcp {
     try {
       return !!(await this.provider.tokens());
     } catch {
+      // The sign-in may still be there: after an update macOS asks before a new build may read it.
+      this.set("error", KEYCHAIN_LOCKED);
       return false;
     }
   }
