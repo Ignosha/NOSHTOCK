@@ -50,12 +50,12 @@ const NAV: { page: Route["page"]; label: string }[] = [
   { page: "ledger", label: "Ledger" },
 ];
 
-const TAPE = ["SPY", "QQQ", "DIA", "IWM", "^VIX", "ES=F", "NQ=F", "CL=F", "GC=F", "^TNX", "DX-Y.NYB", "BTC-USD", "ETH-USD", "SOL-USD", "NVDA", "AAPL", "MSFT", "TSLA"];
+const TAPE = ["SPY", "QQQ", "DIA", "IWM", "^VIX", "ES=F", "NQ=F", "CL=F", "GC=F", "^TNX", "DX-Y.NYB", "BTC-USD", "XRP-USD", "ETH-USD", "SOL-USD", "NVDA", "AAPL", "MSFT", "TSLA"];
 const TAPE_NAME: Record<string, string> = { "^VIX": "VIX", "ES=F": "S&P fut", "NQ=F": "NDX fut", "CL=F": "Crude", "GC=F": "Gold", "^TNX": "10Y", "DX-Y.NYB": "Dollar", "BTC-USD": "BTC", "ETH-USD": "ETH", "SOL-USD": "SOL" };
 
 /** A live quote tape that scrolls under the nav. Every number is a real quote, or "—". */
 function Tape({ go }: { go: Nav }) {
-  const q = useAsync(() => getQuotes(TAPE), [], 20_000);
+  const q = useAsync(() => getQuotes(TAPE), [], 15_000);
   const items = (k: number) => (
     <span key={k} aria-hidden={k === 1}>
       {TAPE.map((s) => {
@@ -218,7 +218,7 @@ class WorkspaceBoundary extends Component<{ children: ReactNode; screen: string 
 }
 
 export default function App() {
-  const [route, setRoute] = useState<Route>({ page: "home" });
+  const [route, setRoute] = useState<Route>({ page: store.session()?.via === "robinhood" && store.settings().venue==="paper" ? "settings" : "home" });
   const [settings, setSettings] = useState(store.settings());
   const [kill, setKill] = useState(store.killSwitch());
   const [session, setSession] = useState(store.session());
@@ -278,7 +278,7 @@ export default function App() {
       case "crypto":
         return <Crypto go={setRoute} />;
       case "transfers":
-        return <Transfers />;
+        return <Transfers key={JSON.stringify([settings.rhAccount,robinhood.state])} />;
       case "noshx":
         return <NoshX go={setRoute} />;
       case "analyst":
@@ -327,10 +327,10 @@ export default function App() {
           ))}
           <AccountMenu go={setRoute} onLogout={() => store.setSession(null)} />
         </nav>
-        <span className={`venue ${live ? "live" : ""}`} title={live ? "Orders go to Robinhood with real money" : "Simulated cash at live prices"}>
+        <button onClick={() => setRoute({page:"settings"})} className={`venue ${live ? "live" : ""}`} title={live ? "Robinhood · manage live account" : "Paper is active · click to set up Live"}>
           <span className="pulse" />
-          <Scramble text={live ? "LIVE" : "PAPER"} />
-        </span>
+          <Scramble text={live ? (robinhood.state==="connected" ? "LIVE" : "OFFLINE") : "PAPER / LIVE"} />
+        </button>
         <label className="switch kill" title="Kill switch: halts every order from the desk">
           <input type="checkbox" checked={kill} onChange={(e) => store.setKillSwitch(e.target.checked)} aria-label="Kill switch" />
           <span className={kill ? "v-NO-GO" : "faint"}>{kill ? "HALTED" : "Kill"}</span>

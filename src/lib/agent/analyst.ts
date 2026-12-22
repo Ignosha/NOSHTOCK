@@ -66,7 +66,7 @@ function dossierPrompt(dossier: unknown, policySummary: string) {
 async function anthropicClient(): Promise<Anthropic> {
   const apiKey = await secrets.get(ANTHROPIC_KEY);
   if (!apiKey) throw new Error("Add an Anthropic API key in Settings, or switch the analyst to the Claude Code engine.");
-  return new Anthropic({ apiKey, dangerouslyAllowBrowser: true, fetch: netFetch as any, maxRetries: 2 });
+  return new Anthropic({ apiKey, dangerouslyAllowBrowser: true, fetch: netFetch as any, maxRetries: 0, timeout: 90_000 });
 }
 
 export interface ResearchResult {
@@ -95,8 +95,6 @@ async function researchApi(dossier: unknown, policySummary: string, s: Settings)
       system: SYSTEM,
       thinking: { type: "adaptive" },
       output_config: { effort: s.effort },
-      betas: ["server-side-fallback-2026-07-01"],
-      fallbacks: "default",
       tools: [{ type: "web_search_20260318", name: "web_search", max_uses: 8 }],
       messages,
     });
@@ -173,8 +171,6 @@ export async function ask(question: string, dossier: unknown, s: Settings): Prom
       max_tokens: 8000,
       system: SYSTEM,
       output_config: { effort: "medium" },
-      betas: ["server-side-fallback-2026-07-01"],
-      fallbacks: "default",
       tools: [{ type: "web_search_20260318", name: "web_search", max_uses: 4 }],
       messages,
     });

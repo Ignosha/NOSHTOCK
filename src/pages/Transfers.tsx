@@ -30,8 +30,8 @@ function LiveFunding({ active }: { active: boolean }) {
     if (robinhood.state !== "connected") throw new Error("Robinhood is not connected (Settings → Robinhood).");
     if (!s.rhAccount) throw new Error("Choose the agentic account in Settings → Robinhood.");
     return rhPortfolio(await robinhood.portfolio(s.rhAccount));
-  }, [robinhood.state, s.rhAccount], 30_000);
-  const p = pf.data;
+  }, [robinhood.state, s.rhAccount], 15_000);
+  const p = pf.error ? null : pf.data;
   const line = (label: string, v: number | null | undefined) => (
     <div className="line">
       <span>{label}</span>
@@ -59,9 +59,10 @@ function LiveFunding({ active }: { active: boolean }) {
         </div>
       )}
       <div className="stack" style={{ gap: 8 }}>
-        <button className="btn buy" onClick={() => openExternal(RH_TRANSFERS)}>Deposit or withdraw at Robinhood →</button>
+        <button className="btn buy" onClick={() => openExternal(RH_TRANSFERS)}>Open Robinhood transfers ↗</button>
+        <button className="btn sm" onClick={pf.reload}>Check buying power now</button>
         <p className="faint" style={{ fontSize: 12 }}>
-          Robinhood handles deposits and withdrawals. Check the available bank and debit card options there.
+          Robinhood handles deposits and withdrawals. Check for Instant bank transfer or an eligible debit card. Verify the destination and move funds to the Agentic account in Robinhood if needed. Balances refresh on return.
         </p>
         <h3 className="h3">Apple Pay and Apple Cash</h3>
         <p className="faint">

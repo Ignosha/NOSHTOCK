@@ -9,7 +9,7 @@ import { store } from "../lib/settings";
 export default function Options({ initial, go }: { initial?: string; go: Nav }) {
   const [sym, setSym] = useState((initial ?? "SPY").toUpperCase());
   const [input, setInput] = useState(sym);
-  const chain = useAsync(() => getChain(sym), [sym], 60_000);
+  const chain = useAsync(() => getChain(sym), [sym], 30_000);
   const [exp, setExp] = useState<string>("");
   const [width, setWidth] = useState(12);
   const [pick, setPick] = useState<OptionContract | null>(null);

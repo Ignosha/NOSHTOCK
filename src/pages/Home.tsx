@@ -21,7 +21,7 @@ const STRIP = [
 ];
 
 function MarketStrip({ go }: { go: Nav }) {
-  const q = useAsync(() => getQuotes(STRIP.map((x) => x.s)), [], 30_000);
+  const q = useAsync(() => getQuotes(STRIP.map((x) => x.s)), [], 20_000);
   return (
     <div className="wl strip-side">
       <div className="head spread"><span className="serif" style={{ fontSize: 22 }}>Markets</span><span className="faint" style={{ fontSize: 12 }}>live</span></div>
@@ -72,7 +72,7 @@ const SECTORS = [
 
 /** Sector heat map: the 11 SPDR sector ETFs, tile colour scaled by today's move. */
 function SectorHeat({ go }: { go: Nav }) {
-  const q = useAsync(() => getQuotes(SECTORS.map((x) => x.s)), [], 30_000);
+  const q = useAsync(() => getQuotes(SECTORS.map((x) => x.s)), [], 20_000);
   const rows = SECTORS.map((x) => {
     const v = q.data?.[x.s];
     return { ...x, pct: v && !(v instanceof Error) ? v.changePct : null };
@@ -149,7 +149,7 @@ function Watchlist({ go }: { go: Nav }) {
       return out;
     },
     [list.join(",")],
-    60_000,
+    15_000,
   );
   return (
     <div className="wl">
@@ -183,9 +183,9 @@ export default function Home({ go }: { go: Nav }) {
     const timer = window.setTimeout(() => setExtras(true), 650);
     return () => window.clearTimeout(timer);
   }, []);
-  const acct = useAsync(() => readAccount(), [], 60_000);
+  const acct = useAsync(() => readAccount(), [], 15_000);
   const [range, setRange] = useState<RangeKey>("1D");
-  const spy = useAsync(() => getSeries("SPY", range), [range], 60_000);
+  const spy = useAsync(() => getSeries("SPY", range), [range], 15_000);
   const decisions = useAsync(
     async () =>
       isDesktop()
@@ -323,7 +323,7 @@ export default function Home({ go }: { go: Nav }) {
 }
 
 function PositionsTable({ positions, go }: { positions: { key: string; symbol: string; instrument: string; quantity: number; avgCost: number | null; occ?: string }[]; go: Nav }) {
-  const q = useAsync(() => getQuotes([...new Set(positions.map((p) => p.symbol))]), [positions.map((p) => p.key).join()], 30_000);
+  const q = useAsync(() => getQuotes([...new Set(positions.map((p) => p.symbol))]), [positions.map((p) => p.key).join()], 20_000);
   return (
     <table className="t">
       <thead>

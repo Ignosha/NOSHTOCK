@@ -22,7 +22,7 @@ export default function Futures({ go }: { go: Nav }) {
       return out;
     },
     [],
-    45_000,
+    20_000,
   );
   return (
     <div>

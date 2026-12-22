@@ -419,12 +419,16 @@ export interface RhPortfolio {
 
 export function rhPortfolio(reply: any): RhPortfolio {
   const d = rhData(reply) ?? {};
-  const n = (x: any) => (x == null ? null : Number.isFinite(Number(x)) ? Number(x) : null);
+  const n = (x: any) => {
+    const value = x && typeof x === "object" ? x.amount ?? x.value : x;
+    if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return null;
+    return Number.isFinite(Number(value)) ? Number(value) : null;
+  };
   const bp = d.buying_power;
   return {
     total: n(d.total_value),
     cash: n(d.cash),
-    buyingPower: n(bp && typeof bp === "object" ? bp.buying_power ?? bp.amount ?? bp.total : bp),
+    buyingPower: n(bp && typeof bp === "object" ? bp.buying_power ?? bp.amount ?? bp.total ?? bp.value : bp),
     pendingDeposits: n(d.pending_deposits),
     equityValue: n(d.equity_value),
     optionsValue: n(d.options_value),

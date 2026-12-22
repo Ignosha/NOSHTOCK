@@ -38,14 +38,26 @@ export function useAsync<T>(fn: () => Promise<T>, deps: unknown[], refreshMs?: n
   useEffect(() => {
     let alive = true;
     setState((s) => ({ ...s, loading: true }));
-    fn().then(
+    let id: ReturnType<typeof setTimeout> | undefined;
+    let pending = false;
+    const run = () => {
+      if (!alive || pending) return;
+      clearTimeout(id);
+      pending = true;
+      Promise.resolve().then(fn).then(
       (data) => alive && setState({ data, error: null, loading: false, at: Date.now() }),
-      (e) => alive && setState((s) => ({ data: s.data, error: (e as Error).message ?? String(e), loading: false, at: Date.now() })),
-    );
-    const id = refreshMs ? setInterval(() => setNonce((n) => n + 1), refreshMs) : null;
+      (e) => alive && setState((s) => ({ data: s.data, error: (e as Error).message ?? String(e), loading: false, at: s.at })),
+      ).finally(() => {
+        pending = false;
+        if (alive && refreshMs) id = setTimeout(run, refreshMs);
+      });
+    };
+    run();
+    if (refreshMs) window.addEventListener("focus", run);
     return () => {
       alive = false;
-      if (id) clearInterval(id);
+      clearTimeout(id);
+      window.removeEventListener("focus", run);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, nonce]);
