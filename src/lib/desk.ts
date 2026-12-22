@@ -16,6 +16,7 @@ import { computeSignal, type Signal } from "./quant/signals";
 import { readLiquidity } from "./quant/liquidity";
 import { paper } from "./broker/paper";
 import {
+  rhAccounts,
   rhPairs,
   rhBook,
   rhCryptoPositions,
@@ -92,6 +93,22 @@ export async function readAccount(): Promise<AccountView> {
     positions: b.positions.map((p) => ({ key: paper.key(p), symbol: p.symbol, instrument: p.instrument, quantity: p.quantity, avgCost: p.avgCost, occ: p.occ })),
     readAt: Date.now(),
   };
+}
+
+/** The person's other Robinhood accounts, read-only: agents can only trade the agentic one. */
+export async function readOtherAccounts() {
+  if (robinhood.state !== "connected") return [];
+  const mine = store.settings().rhAccount;
+  const list = rhAccounts(await robinhood.accounts()).filter((a) => a.account_number && a.account_number !== mine);
+  return Promise.all(list.map(async (a) => {
+    const base = { account: `••••${a.account_number.slice(-4)}`, type: a.type, readOnly: true };
+    try {
+      const [pf, pos] = await Promise.all([robinhood.portfolio(a.account_number), robinhood.positions(a.account_number)]);
+      return { ...base, value: rhPortfolio(pf).total, holdings: rhPositions(pos).map((p) => ({ symbol: p.symbol, quantity: p.quantity })) };
+    } catch (e) {
+      return { ...base, unfilled: (e as Error).message };
+    }
+  }));
 }
 
 export interface PreparedOrder {

@@ -8,7 +8,7 @@ import { ProposalSchema } from "../agent/analyst";
 import { policySummary, submitProposal } from "../agent/autopilot";
 import { buildDossier, forAnalyst } from "../agent/dossier";
 import { sweep } from "../agent/sweep";
-import { readAccount } from "../desk";
+import { readAccount, readOtherAccounts } from "../desk";
 import { atmIv, daysToExpiry, expectedMove, getChain } from "../market/cboe";
 import { allCoins, marketsFor, marketsPage } from "../market/crypto";
 import { getDaily, getQuote, news, search } from "../market/yahoo";
@@ -113,6 +113,12 @@ export const DESK_TOOLS: DeskTool[] = [
     description: "The active account (paper or live Robinhood): equity, cash, positions with average cost, and the venue.",
     schema: z.object({}),
     run: async () => readAccount(),
+  },
+  {
+    name: "get_other_accounts",
+    description: "The person's other Robinhood accounts, such as investing: value and holdings. Read-only context for concentration and overlap; the desk cannot trade in them.",
+    schema: z.object({}),
+    run: async () => readOtherAccounts(),
   },
   {
     name: "get_policy",

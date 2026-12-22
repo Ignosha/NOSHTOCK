@@ -3,10 +3,12 @@ import { Section, Seg, Unfilled, fmt, useAsync, useTick } from "../components/ui
 import { ANTHROPIC_KEY } from "../lib/agent/key";
 import { netFetch } from "../lib/http";
 import { getQuotes } from "../lib/market/yahoo";
+import { localModels } from "../lib/agent/local";
+import { readOtherAccounts } from "../lib/desk";
 import { paper } from "../lib/broker/paper";
 import { robinhood, rhPortfolio, rhAccounts, ROBINHOOD_MCP_URL, type RhAccount } from "../lib/broker/robinhood";
 import { DEFAULT_POLICY, SMALL_ACCOUNT_LIMITS, type Policy } from "../lib/gate/policy";
-import { isDesktop, openExternal, secrets } from "../lib/native";
+import { claudeCli, isDesktop, openExternal, secrets } from "../lib/native";
 import { store, type Settings as S } from "../lib/settings";
 
 type Field = { k: keyof Policy; label: string; kind: "pct" | "usd" | "num" | "bool" | "list"; help?: string };
@@ -176,6 +178,7 @@ function RobinhoodPanel({ s, save }: { s: S; save: (x: Partial<S>) => void }) {
           </tbody>
         </table>
       )}
+      <OtherAccounts />
     </Section>
   );
 }
@@ -200,6 +203,59 @@ function LiveBalance({s,save}: {s:S;save:(x:Partial<S>)=>void}) {
       })}</div>}
       <span className="faint">Switching accounts starts in Observe. No order is sent by this monitor.</span>
     </> : "Reading Robinhood balances…"}
+  </div>;
+}
+
+function OtherAccounts() {
+  const r = useAsync(readOtherAccounts, [robinhood.state], 60_000);
+  if (robinhood.state !== "connected" || (!r.error && !r.data?.length)) return null;
+  return <div className="stack" style={{ marginTop: 12 }}>
+    <div className="label">Your other Robinhood accounts · read-only</div>
+    {r.error ? <Unfilled why={String(r.error)} /> : r.data!.map((a) => <div className="line" key={a.account}>
+      <span className="num">{a.account} · {a.type}</span>
+      <span className="faint">{"unfilled" in a ? a.unfilled : `${fmt.usd(a.value)} · ${a.holdings.length} holdings`}</span>
+    </div>)}
+    <span className="faint">Nosh X can see these when it weighs a trade. Robinhood only lets agents trade the agentic account.</span>
+  </div>;
+}
+
+/** Runs one short prompt, which proves the sign-in works and uses a little of the plan. */
+function ClaudeCheck({ path }: { path: string }) {
+  const [state, setState] = useState("");
+  return <div className="row">
+    <button className="btn" disabled={!isDesktop() || state === "Checking…"} onClick={async () => {
+      setState("Checking…");
+      try {
+        const env = JSON.parse(await claudeCli("Reply with the word OK.", path || undefined));
+        setState(env.is_error ? String(env.result ?? "Claude Code reported an error") : "✓ Connected to your Claude account");
+      } catch (e) { setState(String(e instanceof Error ? e.message : e)); }
+    }}>Test my Claude account</button>
+    <span role="status">{state}</span>
+  </div>;
+}
+
+function LocalAi({ s, save }: { s: S; save: (x: Partial<S>) => void }) {
+  const [models, setModels] = useState<string[] | null>(null);
+  const [err, setErr] = useState("");
+  const load = () => localModels().then((m) => {
+    setModels(m);
+    setErr(m.length ? "" : "Ollama is running but has no local model. Install one in Ollama first.");
+    if (m.length && !m.includes(store.settings().localModel)) save({ localModel: m[0] });
+  }, (e) => { setModels(null); setErr((e as Error).message); });
+  useEffect(() => { if (isDesktop()) load(); }, []);
+  return <div className="stack" style={{ marginTop: 16 }}>
+    <div className="label">Free local AI · Ollama · no key, no account</div>
+    <div className="row">
+      <select className="input" style={{ width: 240 }} value={s.localModel} disabled={!models?.length} onChange={(e) => save({ localModel: e.target.value })}>
+        {!models?.length && <option value={s.localModel}>{s.localModel || "No model found"}</option>}
+        {models?.map((m) => <option key={m}>{m}</option>)}
+      </select>
+      <button className="btn" disabled={!isDesktop()} onClick={load}>Check Ollama</button>
+      <span className="faint">{err || (models ? `${models.length} installed` : "")}</span>
+    </div>
+    {s.engine !== "local" && <label className="row"><input type="checkbox" checked={s.localHelper} disabled={!s.localModel} onChange={(e) => save({ localHelper: e.target.checked })} />
+      <span>Second opinion and backup: it reviews every buy, can only lower conviction, and takes over research if Claude is unavailable.</span></label>}
+    <span className="faint">Runs on this computer, so it can take minutes per stock on an older Mac. It has no web search.</span>
   </div>;
 }
 
@@ -233,6 +289,7 @@ function EnginePanel({ s, save }: { s: S; save: (x: Partial<S>) => void }) {
       <div className="row">
         <button className={`btn ${s.engine === "cli" ? "primary" : "ghost"}`} onClick={() => save({ engine: "cli" })}>Your Claude account</button>
         <button className={`btn ${s.engine === "api" ? "primary" : "ghost"}`} onClick={() => save({ engine: "api" })}>Anthropic API key</button>
+        <button className={`btn ${s.engine === "local" ? "primary" : "ghost"}`} onClick={() => save({ engine: "local" })}>Free local AI</button>
       </div>
       {s.engine === "api" ? (
         <div className="stack" style={{ marginTop: 12 }}>
@@ -257,6 +314,8 @@ function EnginePanel({ s, save }: { s: S; save: (x: Partial<S>) => void }) {
             </select>
           </div>
         </div>
+      ) : s.engine === "local" ? (
+        <p className="muted">Autopilot research runs entirely on this computer. The gate still decides every order. Chat needs Claude.</p>
       ) : (
         <div className="stack" style={{ marginTop: 12 }}>
           <p className="muted" style={{ margin: 0 }}>
@@ -268,8 +327,10 @@ function EnginePanel({ s, save }: { s: S; save: (x: Partial<S>) => void }) {
             <li>Leave the path below empty. The desk checks the usual install folders; set a path only if it still can't find <span className="mono">claude</span>.</li>
           </ol>
           <label className="row"><span className="label" style={{ width: 120 }}>CLI path</span><input className="input" placeholder="found automatically" value={s.cliPath} onChange={(e) => save({ cliPath: e.target.value })} /></label>
+          <ClaudeCheck path={s.cliPath} />
         </div>
       )}
+      <LocalAi s={s} save={save} />
     </Section>
   );
 }

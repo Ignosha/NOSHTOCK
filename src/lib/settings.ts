@@ -3,13 +3,17 @@ import { DEFAULT_POLICY, type Policy } from "./gate/policy";
 
 export type Autonomy = "observe" | "propose" | "autopilot";
 export type Venue = "paper" | "robinhood";
-export type Engine = "api" | "cli";
+export type Engine = "api" | "cli" | "local";
 
 export interface Settings {
   engine: Engine;
   model: string;
   effort: "low" | "medium" | "high" | "xhigh";
   cliPath: string;
+  /** Installed Ollama model used by the local engine and the helper. */
+  localModel: string;
+  /** Free local AI reviews every buy, and takes over the research if Claude fails. */
+  localHelper: boolean;
   secContact: string;
   venue: Venue;
   autonomy: Autonomy;
@@ -31,6 +35,8 @@ export const DEFAULT_SETTINGS: Settings = {
   model: "claude-opus-5-5",
   effort: "high",
   cliPath: "",
+  localModel: "",
+  localHelper: false,
   secContact: "",
   venue: "paper",
   autonomy: "propose",

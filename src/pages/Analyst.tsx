@@ -5,6 +5,7 @@ import type { Nav } from "../App";
 import { RuleTable, Seg, Stamp, fmt, useAsync, useTick } from "../components/ui";
 import { autopilot, policySummary, runCycle } from "../lib/agent/autopilot";
 import { readiness } from "../lib/agent/readiness";
+import { tradableProducts } from "../lib/broker/products";
 import { robinhood } from "../lib/broker/robinhood";
 import { readAccount } from "../lib/desk";
 import { sweep } from "../lib/agent/sweep";
@@ -40,6 +41,7 @@ function WillItTrade({ s }: { s: ReturnType<typeof store.settings> }) {
           <span className="faint">{c.detail}</span>
         </div>
       ))}
+      {robinhood.state === "connected" && <div className="row"><span className="label">Robinhood lets agents trade</span>{tradableProducts(robinhood.tools).map((p) => <span key={p.label} className={p.ok ? "v-GO" : "faint"}>{p.ok ? "✓" : "✕"} {p.label}</span>)}</div>}
       <span className="faint">Ready means orders can be sent, not that one will be. The market must be open for stocks, a name must score LONG, and every gate rule must pass.</span>
     </section>
   );
@@ -158,7 +160,7 @@ export default function Analyst({ go }: { go: Nav }) {
         ) : (
           <button className="btn" onClick={() => autopilot.start()}>Start scheduler (every {s.cycleMinutes} min)</button>
         )}
-        <span className="faint">Engine: {s.driver === "rules" ? "free rules, no AI" : s.engine === "api" ? `Anthropic API · ${s.model} · effort ${s.effort}` : "Claude Code CLI"} · venue {s.venue}</span>
+        <span className="faint">Engine: {s.driver === "rules" ? "free rules, no AI" : s.engine === "api" ? `Anthropic API · ${s.model} · effort ${s.effort}` : s.engine === "local" ? `free local AI · ${s.localModel || "no model chosen"}` : "your Claude account"}{s.localHelper && s.engine !== "local" && s.driver !== "rules" ? " + free local reviewer" : ""} · venue {s.venue}</span>
       </div>
 
       <section className="panel">

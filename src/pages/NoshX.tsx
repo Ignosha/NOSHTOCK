@@ -95,7 +95,7 @@ export default function NoshX({ go }: { go: Nav }) {
           </p>
         </div>
         <div className="stack" style={{ gap: 6, alignItems: "flex-end" }}>
-          <span className="faint">{isHostedPreview() ? "On your Claude account · web preview" : <>{s.engine === "cli" ? "On your Claude account" : "On your API key"} · <button className="btn sm ghost" onClick={() => go({ page: "settings" })}>change</button></>}</span>
+          <span className="faint">{isHostedPreview() ? "On your Claude account · web preview" : <>{s.engine === "cli" ? "On your Claude account" : s.engine === "local" ? "Free local AI (Autopilot only)" : "On your API key"} · <button className="btn sm ghost" onClick={() => go({ page: "settings" })}>change</button></>}</span>
           {s.venue === "paper" ? <span className="chip up">Paper · simulated cash</span> : <span className="chip down">Live · Robinhood · real money</span>}
           <span className="faint">autonomy: {s.autonomy}</span>
         </div>

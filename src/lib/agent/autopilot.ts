@@ -15,6 +15,7 @@
  */
 import { buildDossier, forAnalyst } from "./dossier";
 import type { Proposal } from "./analyst";
+import { applyReview, secondOpinion } from "./local";
 import { loadMemory, memoryBrief } from "../noshx/memory";
 import { sweep } from "./sweep";
 import { execute, prepare, readAccount, type AccountView, type PreparedOrder } from "../desk";
@@ -262,6 +263,20 @@ async function rulesCycle(symbols: string[], acct: AccountView, policy: Policy) 
   }
 }
 
+/** The helper is optional: if it cannot answer, the desk says so and goes on with the gate alone. */
+async function reviewed(pr: Proposal, dossier: Parameters<typeof forAnalyst>[0] | null): Promise<Proposal> {
+  const s = store.settings();
+  if (pr.action !== "BUY" || !s.localHelper || s.engine === "local" || !dossier) return pr;
+  try {
+    const r = await secondOpinion(s.localModel, pr, forAnalyst(dossier));
+    say("info", `Second opinion on ${pr.symbol}: ${r.verdict} (${r.conviction}). ${r.reason}`);
+    return applyReview(pr, r);
+  } catch (e) {
+    say("warn", `No second opinion on ${pr.symbol}: ${(e as Error).message}`);
+    return pr;
+  }
+}
+
 const TOOL_LOG: Record<string, string> = {
   get_market_candidates: "checking the market sweep",
   get_quant: "scoring",
@@ -298,7 +313,7 @@ export async function runCycle(): Promise<void> {
   if (busy) return;
   busy = true;
   emit();
-  const s = store.settings();
+  let s = store.settings();
   const policy = store.policy();
   try {
     say("info", `Cycle start · ${s.autonomy} · ${s.venue} · ${s.universe === "market" ? "full market" : "watchlist"}`);
@@ -309,9 +324,17 @@ export async function runCycle(): Promise<void> {
     const acct = await exitsPass(policy);
     if (acct.equity != null) store.addSnapshot(acct.equity, acct.venue);
     const held = new Set(acct.positions.map((p) => p.symbol));
-    if (s.driver === "noshx") {
-      await noshxCycle(acct.positions.length);
-      return;
+    if (s.driver === "noshx" && s.engine !== "local") {
+      const before = queue.length;
+      try {
+        await noshxCycle(acct.positions.length);
+        return;
+      } catch (e) {
+        // Never run a second analyst over a cycle that already proposed something.
+        if (!s.localHelper || queue.length !== before) throw e;
+        say("warn", `Claude is unavailable (${(e as Error).message}). The free local AI is taking this cycle.`);
+        s = { ...s, engine: "local" };
+      }
     }
     const symbols = await candidateSymbols(held);
     if (!symbols.length) {
@@ -339,13 +362,20 @@ export async function runCycle(): Promise<void> {
       brief = `Track record: unfilled (${(e as Error).message}).`;
     }
     const { research } = await import("./analyst");
-    const res = await research(dossiers.map(forAnalyst), `${policySummary(policy)}\n\n${brief}`, s);
+    const told = `${policySummary(policy)}\n\n${brief}`;
+    const res = await research(dossiers.map(forAnalyst), told, s).catch((e) => {
+      if (!s.localHelper || s.engine === "local") throw e;
+      say("warn", `Claude is unavailable (${(e as Error).message}). The free local AI is taking this cycle.`);
+      return research(dossiers.map(forAnalyst), told, { ...s, engine: "local" });
+    });
     lastMemo = res.memo;
     await nativeLedger.append({ kind: "research", engine: res.engine, model: res.model, symbols, proposals: res.proposals, usage: res.usage ?? null });
     say("info", `${res.engine}: ${res.proposals.proposals.map((p) => `${p.symbol} ${p.action} (${p.conviction})`).join(" · ")}`);
-    for (const pr of res.proposals.proposals) {
+    for (const first of res.proposals.proposals) {
+      let pr = first;
       const dz = dossiers.find((d) => d.symbol.toUpperCase() === pr.symbol.toUpperCase());
       try {
+        if (res.engine !== "Free local AI") pr = await reviewed(pr, dz ?? null);
         const built = await proposalToIntent(pr, acct, policy, dz?.sizing ?? null);
         if (!built) continue;
         const prepared = await prepare(built.intent);
@@ -396,6 +426,7 @@ export async function submitProposal(pr: Proposal, quantity?: number): Promise<{
     };
   } else {
     const dz = await buildDossier(pr.symbol, { policy, equity: acct.equity, secContact: s.secContact, withOptions: pr.instrument === "option" });
+    pr = await reviewed(pr, dz);
     built = await proposalToIntent(pr, acct, policy, dz.sizing ?? null);
     if (built && quantity && quantity > 0 && quantity < built.intent.quantity) built.intent.quantity = quantity; // a person may size down, never up
   }
