@@ -399,7 +399,7 @@ const placed = !["rejected","failed","canceled","cancelled","expired"].includes(
     result,
   });
   if (result.ok) {
-    if (i.side === "buy" && i.instrument !== "option") marks.bought(scope, i.symbol, i.origin === "core" || i.origin === "moonshot" ? i.origin : "active", (d.inputs.quote as any)?.price ?? i.estPrice);
+    if (i.side === "buy" && i.instrument !== "option") marks.bought(scope, i.symbol, i.origin === "core" || i.origin === "moonshot" ? i.origin : "active", result.price ?? i.estPrice);
     const day = store.day(scope);
     day.trades += 1;
     store.saveDay(scope, day);

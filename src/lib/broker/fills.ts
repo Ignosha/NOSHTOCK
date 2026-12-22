@@ -29,7 +29,11 @@ export async function confirmFill(read: () => Promise<any>, id: string, wait = 2
   let last: Fill | null = null;
   for (let i = 0; i < tries; i++) {
     await new Promise((r) => setTimeout(r, wait));
-    last = (await read().then((r) => readFill(r, id), () => null)) ?? last;
+    try {
+      last = readFill(await read(), id) ?? last;
+    } catch {
+      // The order is already placed. Failing to read it back must never look like a failed order.
+    }
     if (last?.done) return last;
   }
   return last;

@@ -19,6 +19,9 @@ it("keeps asking until the order is finished", async () => {
   expect(await confirmFill(read, "a", 0)).toMatchObject({ done: true, price: 99 });
   expect(read).toHaveBeenCalledTimes(3);
 });
+it("never throws when an order cannot be read back", async () => {
+  expect(await confirmFill(() => { throw new Error("x"); }, "a", 0, 2)).toBeNull();
+});
 it("shares one risk budget across the account", () => {
   const base = { quantity: 1, price: 10, equity: 1000, buyingPower: 1000, policy: DEFAULT_POLICY, crypto: false };
   expect(fitQuantity({ ...base, risk: { room: 0.5, perUnit: 1 } })).toBe(0.5);
