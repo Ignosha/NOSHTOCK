@@ -403,6 +403,101 @@ async fn claude_agent(run: AgentRun) -> Result<String, String> {
     .map_err(|e| e.to_string())?
 }
 
+// ───────────────────────────── OpenCode (free models) ─────────────────────────────
+
+/// OpenCode's own free models need no key or account. Only those are allowed,
+/// so this path can never spend money.
+fn is_free_model(model: &str) -> bool {
+    model.strip_prefix("opencode/").is_some_and(|m| {
+        (m == "big-pickle" || m.contains("free")) && m.chars().all(|c| c.is_ascii_alphanumeric() || "-._".contains(c))
+    })
+}
+
+/// Every tool is denied. One stays declared as "ask", which an unattended run
+/// rejects, because the free service expects an agent with a tool.
+fn opencode_config(version: &str) -> String {
+    let major = version.trim().trim_start_matches('v').split('.').next().and_then(|m| m.parse::<u32>().ok()).unwrap_or(1);
+    if major >= 2 {
+        r#"{"permissions":[{"action":"*","resource":"*","effect":"deny"},{"action":"webfetch","resource":"*","effect":"ask"}]}"#.into()
+    } else {
+        r#"{"permission":{"*":"deny","webfetch":"ask"}}"#.into()
+    }
+}
+
+fn opencode_binary() -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    [format!("{home}/.opencode/bin/opencode"), format!("{home}/.local/bin/opencode"), "/opt/homebrew/bin/opencode".into(), "/usr/local/bin/opencode".into()]
+        .into_iter()
+        .find(|p| std::path::Path::new(p).is_file())
+        .unwrap_or_else(|| "opencode".to_string())
+}
+
+/// Run OpenCode in an empty folder with a deadline, and return its stdout.
+fn opencode(args: &[&str], config: Option<String>, limit: Duration) -> Result<String, String> {
+    let dir = std::env::temp_dir().join("noshtock-opencode");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let mut cmd = std::process::Command::new(opencode_binary());
+    cmd.args(args)
+        .current_dir(&dir)
+        .env_remove("OPENCODE_API_KEY")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    if let Some(c) = config {
+        cmd.env("OPENCODE_CONFIG_CONTENT", c);
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("OpenCode could not start: {e}. Install it from opencode.ai."))?;
+    let drain = |mut r: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            let _ = r.read_to_end(&mut b);
+            String::from_utf8_lossy(&b).into_owned()
+        })
+    };
+    let out = drain(Box::new(child.stdout.take().ok_or("no stdout")?));
+    let err = drain(Box::new(child.stderr.take().ok_or("no stderr")?));
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
+            break s;
+        }
+        if start.elapsed() > limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("OpenCode did not answer within {} seconds.", limit.as_secs()));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
+    if !status.success() || out.trim().is_empty() {
+        return Err(format!("OpenCode failed: {}", err.trim().chars().take(400).collect::<String>()));
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+async fn opencode_models() -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let out = opencode(&["models", "opencode"], None, Duration::from_secs(30))?;
+        Ok(out.lines().map(str::trim).filter(|m| is_free_model(m)).map(String::from).collect())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn opencode_run(model: String, prompt: String) -> Result<String, String> {
+    if !is_free_model(&model) {
+        return Err("Only OpenCode's free models are allowed.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let version = opencode(&["--version"], None, Duration::from_secs(15))?;
+        opencode(&["run", "--model", &model, "--", &prompt], Some(opencode_config(&version)), Duration::from_secs(180))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 // Independent preflight for the reviewed values. Broker credentials remain in the desktop flow.
 #[tauri::command]
 fn live_preflight(notional: f64, cap: f64, quantity: f64, reviewed_at: u64, verdict: String) -> Result<(), String> {
@@ -424,6 +519,8 @@ pub fn run() {
         .manage(bridge::Bridge::default())
         .invoke_handler(tauri::generate_handler![
             live_preflight,
+            opencode_models,
+            opencode_run,
             secret_set,
             secret_get,
             secret_delete,
@@ -459,6 +556,20 @@ mod tests {
         assert_eq!(find_claude("", "/Users/a", |_| false), "claude");
         assert_eq!(find_claude(" ~/bin/claude ", "/Users/a", |_| false), "/Users/a/bin/claude");
         assert_eq!(find_claude("/opt/claude", "/Users/a", |_| true), "/opt/claude");
+    }
+
+    #[test]
+    fn opencode_is_limited_to_free_models_without_tools() {
+        assert!(is_free_model("opencode/deepseek-v4.1-flash-free"));
+        assert!(is_free_model("opencode/big-pickle"));
+        assert!(!is_free_model("opencode/gpt-6.1-sol"));
+        assert!(!is_free_model("anthropic/claude-free"));
+        assert!(!is_free_model("opencode/x-free --auto"));
+        for v in ["1.19.3", "v2.0.1", "unknown"] {
+            let c: serde_json::Value = serde_json::from_str(&opencode_config(v)).unwrap();
+            assert!(c.to_string().contains("deny") && !c.to_string().contains("allow"));
+        }
+        assert!(opencode_config("2.0.1").contains("permissions"));
     }
 
     #[test]

@@ -140,3 +140,13 @@ export function claudeAgent(run: { prompt: string; binary?: string; system: stri
     run: { prompt: run.prompt, binary: run.binary ?? null, system: run.system, mcp_config: run.mcpConfig, resume: run.resume ?? null, model: run.model ?? null },
   });
 }
+
+/** OpenCode's free hosted models: no key, no account, every tool denied. */
+export function opencodeModels(): Promise<string[]> {
+  requireDesktop("OpenCode");
+  return invoke<string[]>("opencode_models");
+}
+export function opencodeRun(model: string, prompt: string): Promise<string> {
+  requireDesktop("OpenCode");
+  return invoke<string>("opencode_run", { model, prompt });
+}

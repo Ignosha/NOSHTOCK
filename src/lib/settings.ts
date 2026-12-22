@@ -10,9 +10,9 @@ export interface Settings {
   model: string;
   effort: "low" | "medium" | "high" | "xhigh";
   cliPath: string;
-  /** Installed Ollama model used by the local engine and the helper. */
+  /** Free model for the "local" engine and the helper: "opencode/…" or an Ollama name. */
   localModel: string;
-  /** Free local AI reviews every buy, and takes over the research if Claude fails. */
+  /** Free AI reviews every buy, and takes over the research if Claude fails. */
   localHelper: boolean;
   secContact: string;
   venue: Venue;

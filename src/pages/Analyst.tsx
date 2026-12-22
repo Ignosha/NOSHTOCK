@@ -160,7 +160,7 @@ export default function Analyst({ go }: { go: Nav }) {
         ) : (
           <button className="btn" onClick={() => autopilot.start()}>Start scheduler (every {s.cycleMinutes} min)</button>
         )}
-        <span className="faint">Engine: {s.driver === "rules" ? "free rules, no AI" : s.engine === "api" ? `Anthropic API · ${s.model} · effort ${s.effort}` : s.engine === "local" ? `free local AI · ${s.localModel || "no model chosen"}` : "your Claude account"}{s.localHelper && s.engine !== "local" && s.driver !== "rules" ? " + free local reviewer" : ""} · venue {s.venue}</span>
+        <span className="faint">Engine: {s.driver === "rules" ? "free rules, no AI" : s.engine === "api" ? `Anthropic API · ${s.model} · effort ${s.effort}` : s.engine === "local" ? `free AI · ${s.localModel || "no model chosen"}` : "your Claude account"}{s.localHelper && s.engine !== "local" && s.driver !== "rules" ? " + free AI reviewer" : ""} · venue {s.venue}</span>
       </div>
 
       <section className="panel">

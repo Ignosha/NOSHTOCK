@@ -15,7 +15,7 @@
  */
 import { buildDossier, forAnalyst } from "./dossier";
 import type { Proposal } from "./analyst";
-import { applyReview, secondOpinion } from "./local";
+import { applyReview, FREE_AI, secondOpinion } from "./local";
 import { loadMemory, memoryBrief } from "../noshx/memory";
 import { sweep } from "./sweep";
 import { execute, prepare, readAccount, type AccountView, type PreparedOrder } from "../desk";
@@ -332,7 +332,7 @@ export async function runCycle(): Promise<void> {
       } catch (e) {
         // Never run a second analyst over a cycle that already proposed something.
         if (!s.localHelper || queue.length !== before) throw e;
-        say("warn", `Claude is unavailable (${(e as Error).message}). The free local AI is taking this cycle.`);
+        say("warn", `Claude is unavailable (${(e as Error).message}). The free AI is taking this cycle.`);
         s = { ...s, engine: "local" };
       }
     }
@@ -365,7 +365,7 @@ export async function runCycle(): Promise<void> {
     const told = `${policySummary(policy)}\n\n${brief}`;
     const res = await research(dossiers.map(forAnalyst), told, s).catch((e) => {
       if (!s.localHelper || s.engine === "local") throw e;
-      say("warn", `Claude is unavailable (${(e as Error).message}). The free local AI is taking this cycle.`);
+      say("warn", `Claude is unavailable (${(e as Error).message}). The free AI is taking this cycle.`);
       return research(dossiers.map(forAnalyst), told, { ...s, engine: "local" });
     });
     lastMemo = res.memo;
@@ -375,7 +375,7 @@ export async function runCycle(): Promise<void> {
       let pr = first;
       const dz = dossiers.find((d) => d.symbol.toUpperCase() === pr.symbol.toUpperCase());
       try {
-        if (res.engine !== "Free local AI") pr = await reviewed(pr, dz ?? null);
+        if (res.engine !== FREE_AI) pr = await reviewed(pr, dz ?? null);
         const built = await proposalToIntent(pr, acct, policy, dz?.sizing ?? null);
         if (!built) continue;
         const prepared = await prepare(built.intent);

@@ -3,7 +3,7 @@ import { Section, Seg, Unfilled, fmt, useAsync, useTick } from "../components/ui
 import { ANTHROPIC_KEY } from "../lib/agent/key";
 import { netFetch } from "../lib/http";
 import { getQuotes } from "../lib/market/yahoo";
-import { localModels } from "../lib/agent/local";
+import { freeModels, isOpenCode } from "../lib/agent/local";
 import { readOtherAccounts } from "../lib/desk";
 import { paper } from "../lib/broker/paper";
 import { robinhood, rhPortfolio, rhAccounts, ROBINHOOD_MCP_URL, type RhAccount } from "../lib/broker/robinhood";
@@ -237,25 +237,25 @@ function ClaudeCheck({ path }: { path: string }) {
 function LocalAi({ s, save }: { s: S; save: (x: Partial<S>) => void }) {
   const [models, setModels] = useState<string[] | null>(null);
   const [err, setErr] = useState("");
-  const load = () => localModels().then((m) => {
+  const load = () => freeModels().then(({ models: m, notes }) => {
     setModels(m);
-    setErr(m.length ? "" : "Ollama is running but has no local model. Install one in Ollama first.");
+    setErr(m.length ? "" : notes.join(" ") || "No free model found.");
     if (m.length && !m.includes(store.settings().localModel)) save({ localModel: m[0] });
   }, (e) => { setModels(null); setErr((e as Error).message); });
   useEffect(() => { if (isDesktop()) load(); }, []);
   return <div className="stack" style={{ marginTop: 16 }}>
-    <div className="label">Free local AI · Ollama · no key, no account</div>
+    <div className="label">Free AI · no key, no account</div>
     <div className="row">
       <select className="input" style={{ width: 240 }} value={s.localModel} disabled={!models?.length} onChange={(e) => save({ localModel: e.target.value })}>
         {!models?.length && <option value={s.localModel}>{s.localModel || "No model found"}</option>}
         {models?.map((m) => <option key={m}>{m}</option>)}
       </select>
-      <button className="btn" disabled={!isDesktop()} onClick={load}>Check Ollama</button>
-      <span className="faint">{err || (models ? `${models.length} installed` : "")}</span>
+      <button className="btn" disabled={!isDesktop()} onClick={load}>Find free models</button>
+      <span className="faint">{err || (models ? `${models.length} available` : "")}</span>
     </div>
     {s.engine !== "local" && <label className="row"><input type="checkbox" checked={s.localHelper} disabled={!s.localModel} onChange={(e) => save({ localHelper: e.target.checked })} />
       <span>Second opinion and backup: it reviews every buy, can only lower conviction, and takes over research if Claude is unavailable.</span></label>}
-    <span className="faint">Runs on this computer, so it can take minutes per stock on an older Mac. It has no web search.</span>
+    <span className="faint">{isOpenCode(s.localModel) ? "Runs on OpenCode's servers. It gets market data and your policy limits, never your account or balance. Daily limits apply, and some free models keep or train on prompts." : "Ollama runs on this computer and can be very slow on an Intel Mac. OpenCode's free models are faster."} No web search.</span>
   </div>;
 }
 
@@ -289,7 +289,7 @@ function EnginePanel({ s, save }: { s: S; save: (x: Partial<S>) => void }) {
       <div className="row">
         <button className={`btn ${s.engine === "cli" ? "primary" : "ghost"}`} onClick={() => save({ engine: "cli" })}>Your Claude account</button>
         <button className={`btn ${s.engine === "api" ? "primary" : "ghost"}`} onClick={() => save({ engine: "api" })}>Anthropic API key</button>
-        <button className={`btn ${s.engine === "local" ? "primary" : "ghost"}`} onClick={() => save({ engine: "local" })}>Free local AI</button>
+        <button className={`btn ${s.engine === "local" ? "primary" : "ghost"}`} onClick={() => save({ engine: "local" })}>Free AI</button>
       </div>
       {s.engine === "api" ? (
         <div className="stack" style={{ marginTop: 12 }}>
@@ -315,7 +315,7 @@ function EnginePanel({ s, save }: { s: S; save: (x: Partial<S>) => void }) {
           </div>
         </div>
       ) : s.engine === "local" ? (
-        <p className="muted">Autopilot research runs entirely on this computer. The gate still decides every order. Chat needs Claude.</p>
+        <p className="muted">Autopilot research uses the free model below. The gate still decides every order. Chat needs Claude.</p>
       ) : (
         <div className="stack" style={{ marginTop: 12 }}>
           <p className="muted" style={{ margin: 0 }}>
