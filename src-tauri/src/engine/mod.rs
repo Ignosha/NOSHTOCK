@@ -5,6 +5,7 @@
 pub mod arb_scanner;
 pub mod crypto_breakout;
 pub mod crypto_lag_sniper;
+pub mod hot_path;
 pub mod liquidity_farmer;
 pub mod maker;
 pub mod regime;
@@ -13,7 +14,7 @@ pub mod ws_state;
 
 use crate::events::{self, Desk, Report};
 use crate::feeds::{crypto, get, kalshi, now, shock_watcher};
-use crate::{db, gate};
+use crate::{db, gate, host, ledger};
 use regime::Kind;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -22,7 +23,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter};
 use ws_state::{now_ms, Live, BASE, COINBASE, KALSHI, KRAKEN, KRAKEN_FUTURES};
 
 /// How long the app's permission to trade lasts without being renewed.
@@ -61,17 +61,15 @@ pub struct Engine {
     opps: RwLock<Vec<Opp>>,
     farms: RwLock<Vec<liquidity_farmer::Farm>>,
     notes: RwLock<BTreeMap<&'static str, String>>,
+    /// Kalshi cash and when it was read, so a fast order does not wait for it.
+    cash: RwLock<Option<(i64, f64)>>,
 }
 
 static ENGINE: OnceLock<Engine> = OnceLock::new();
-static APP: OnceLock<AppHandle> = OnceLock::new();
 static PULLS: AtomicU64 = AtomicU64::new(0);
 
 pub fn engine() -> &'static Engine {
     ENGINE.get_or_init(Engine::default)
-}
-pub fn app() -> Option<&'static AppHandle> {
-    APP.get()
 }
 
 fn read<T>(l: &RwLock<T>) -> RwLockReadGuard<'_, T> {
@@ -102,6 +100,12 @@ impl Engine {
     pub fn desk<'a>(&self, db: &'a Path) -> Option<Desk<'a>> {
         let c = read(&self.cfg).clone();
         (c.active && c.edges && c.until > now()).then(|| Desk { db, live: c.live, keys: self.keys(), other_equity: c.other_equity, held: c.held })
+    }
+    pub fn cash(&self) -> Option<f64> {
+        read(&self.cash).filter(|c| now_ms() - c.0 <= 3_000).map(|c| c.1)
+    }
+    pub fn set_cash(&self, c: Option<f64>) {
+        *write(&self.cash) = c.map(|c| (now_ms(), c));
     }
     pub fn note(&self, what: &'static str, text: impl Into<String>) {
         write(&self.notes).insert(what, text.into());
@@ -135,20 +139,18 @@ pub fn pulls() -> u64 {
 }
 
 fn say(text: &str) {
-    if let Some(a) = app() {
-        let _ = a.emit("engine-log", text);
-    }
+    host::emit("engine-log", text.to_string());
 }
-fn ledger(payload: Value) {
-    if let Some(a) = app() {
-        let _ = crate::append_record(a, payload.to_string());
+fn log(payload: Value) {
+    if let Some(db) = host::db_path() {
+        let _ = ledger::append(&db.with_file_name("ledger.jsonl"), payload.to_string());
     }
 }
 
 /// Write what a pass did to the ledger and the log.
 pub fn record(r: Report) {
     for b in &r.changed {
-        ledger(json!({"kind": "event-contract", "bet": b}));
+        log(json!({"kind": "event-contract", "bet": b}));
     }
     for l in &r.log {
         say(l);
@@ -159,8 +161,8 @@ pub fn record(r: Report) {
 pub fn pull(why: &str) {
     PULLS.fetch_add(1, Ordering::SeqCst);
     let why = why.to_string();
-    tauri::async_runtime::spawn(async move {
-        let Some(Ok(path)) = app().map(crate::db_path) else { return };
+    host::spawn(async move {
+        let Some(path) = host::db_path() else { return };
         let result = events::cancel_resting(&path, engine().keys()).await;
         if let Ok((0, 0)) = result {
             return;
@@ -171,16 +173,9 @@ pub fn pull(why: &str) {
             Err(e) => format!("Could not pull orders ({e}): {why}"),
         };
         say(&text);
-        ledger(json!({"kind": "orders-pulled", "why": why, "result": text}));
-        notify(&text);
+        log(json!({"kind": "orders-pulled", "why": why, "result": text}));
+        host::notify(&text);
     });
-}
-
-fn notify(text: &str) {
-    use tauri_plugin_notification::NotificationExt;
-    if let Some(a) = app() {
-        let _ = a.notification().builder().title("NOSHTOCK").body(text).show();
-    }
 }
 
 /// Four checks a second. Trips once when a feed goes quiet, then keeps trying
@@ -199,7 +194,7 @@ async fn supervise() {
             Some(why) => {
                 if was_up {
                     say(&format!("Dead man's switch: {why}. New orders are stopped."));
-                    ledger(json!({"kind": "dead-mans-switch", "why": why}));
+                    log(json!({"kind": "dead-mans-switch", "why": why}));
                 }
                 if was_up || (retry_at > 0 && now() >= retry_at) {
                     pull(&why);
@@ -276,16 +271,13 @@ async fn beat() {
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
         n += 1;
-        let Some(a) = app() else { continue };
-        if n % 5 == 0 {
-            let _ = a.emit("engine-tick", ());
-        }
+        host::emit("engine-tick", ());
         for c in BASE {
             let m = engine().live().global_move(c, now_ms());
             if m.is_some_and(|m| m >= 0.0035) && now() - moved.get(c).copied().unwrap_or(0) > 60 {
                 moved.insert(c, now());
                 engine().opp("Lead-lag", c, format!("global price up {:.2}% in 10s", m.unwrap_or(0.0) * 100.0), "checking Robinhood's quote".into());
-                let _ = a.emit("spot-move", c);
+                host::emit("spot-move", c);
             }
         }
         #[cfg(target_os = "macos")]
@@ -302,37 +294,34 @@ async fn beat() {
     }
 }
 
-pub fn start(handle: AppHandle) -> Result<(), String> {
-    let db = crate::db_path(&handle)?;
+pub fn start(db: PathBuf) -> Result<(), String> {
     db::open(&db)?;
     // The build links more than one user of rustls, so the choice is explicit.
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let _ = APP.set(handle);
-    let spawn = |f: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>| {
-        tauri::async_runtime::spawn(f);
-    };
-    spawn(Box::pin(async {
-        engine().set_keys(crate::kalshi_keys().ok().flatten());
-    }));
+    host::spawn(async {
+        engine().set_keys(host::keys());
+    });
     for name in [COINBASE, KRAKEN, KRAKEN_FUTURES, KALSHI] {
-        spawn(Box::pin(ws_state::keep(name)));
+        host::spawn(ws_state::keep(name));
     }
-    spawn(Box::pin(supervise()));
-    spawn(Box::pin(beat()));
-    spawn(Box::pin(regimes(db.clone())));
-    spawn(Box::pin(quotes(db.clone())));
-    spawn(Box::pin(shock_watcher::run(db.clone())));
-    spawn(Box::pin(arb_scanner::run(db.clone())));
-    spawn(Box::pin(tail_sniper::run(db.clone())));
-    spawn(Box::pin(crypto_lag_sniper::run(db.clone())));
-    spawn(Box::pin(crypto_breakout::run(db)));
+    host::spawn(supervise());
+    host::spawn(beat());
+    host::spawn(regimes(db.clone()));
+    host::spawn(quotes(db.clone()));
+    host::spawn(shock_watcher::run(db.clone()));
+    host::spawn(arb_scanner::run(db.clone()));
+    host::spawn(tail_sniper::run(db.clone()));
+    host::spawn(crypto_lag_sniper::run(db.clone()));
+    host::spawn(hot_path::run(db.clone()));
+    host::spawn(crypto_breakout::run(db));
     Ok(())
 }
 
 /// Before quitting: leave nothing resting that nobody is watching.
 pub fn stop() {
-    let Some(Ok(path)) = app().map(crate::db_path) else { return };
-    let _ = tauri::async_runtime::block_on(async { tokio::time::timeout(Duration::from_secs(4), events::cancel_resting(&path, engine().keys())).await });
+    let Some(path) = host::db_path() else { return };
+    let _ = host::block_on(async { tokio::time::timeout(Duration::from_secs(4), events::cancel_resting(&path, engine().keys())).await });
 }
 
 pub fn set_config(mut c: Config) {
@@ -348,8 +337,8 @@ pub fn set_config(mut c: Config) {
     if stopped {
         pull("Trading was stopped or switched");
     }
-    if let (Some(pairs), Some(Ok(db))) = (pairs, app().map(crate::db_path)) {
-        tauri::async_runtime::spawn(crypto_breakout::set_coins(db, pairs));
+    if let (Some(pairs), Some(db)) = (pairs, host::db_path()) {
+        host::spawn(crypto_breakout::set_coins(db, pairs));
     }
 }
 
@@ -397,6 +386,9 @@ pub struct Status {
     prices: BTreeMap<String, f64>,
     slippage_robinhood: Option<f64>,
     slippage_kalshi: Option<f64>,
+    /// Average milliseconds from decision to confirmed fill.
+    speed_robinhood: Option<f64>,
+    speed_kalshi: Option<f64>,
     brier: Option<f64>,
     trust: f64,
     resolved: usize,
@@ -440,6 +432,8 @@ pub fn status(path: &Path) -> Result<Status, String> {
         prices,
         slippage_robinhood: db::slippage(&conn, "robinhood"),
         slippage_kalshi: db::slippage(&conn, "kalshi"),
+        speed_robinhood: db::speed(&conn, "robinhood"),
+        speed_kalshi: db::speed(&conn, "kalshi"),
         brier: gate::brier(&h[h.len().saturating_sub(gate::CALIBRATION_WINDOW)..]),
         trust: gate::trust(&h),
         resolved: h.len(),
@@ -448,4 +442,91 @@ pub fn status(path: &Path) -> Result<Status, String> {
         farms: read(&engine().farms).clone(),
         shocks,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Connects to the real services. Run by hand or by the "Live feeds" check.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn live_feeds() {
+        let db = std::env::temp_dir().join(format!("noshtock-live-{}.db", std::process::id()));
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        db::open(&db).unwrap();
+        for name in [COINBASE, KRAKEN, KRAKEN_FUTURES] {
+            tokio::spawn(ws_state::keep(name));
+        }
+        crypto_breakout::set_coins(db.clone(), ["BTC", "ETH", "SOL", "XRP", "DOGE", "AVAX", "LINK", "LTC"].map(String::from).to_vec()).await;
+        tokio::spawn(crypto_breakout::run(db.clone()));
+        tokio::spawn(shock_watcher::run(db.clone()));
+        tokio::spawn(arb_scanner::run(db.clone()));
+        tokio::spawn(crypto_lag_sniper::run(db.clone()));
+        tokio::spawn(hot_path::run(db.clone()));
+        tokio::time::sleep(Duration::from_secs(75)).await;
+        let mut bad = vec![];
+        let mut check = |name: &str, ok: bool, detail: String| {
+            println!("{} {name}: {detail}", if ok { "OK  " } else { "FAIL" });
+            if !ok {
+                bad.push(name.to_string());
+            }
+        };
+        let s = serde_json::to_value(status(&db).unwrap()).unwrap();
+        for f in s["feeds"].as_array().unwrap() {
+            let name = f["name"].as_str().unwrap();
+            check(name, name == KALSHI || name == shock_watcher::GDELT || f["age_ms"].as_i64().is_some_and(|a| a < 60_000), format!("age {} ms, ping {} ms {}", f["age_ms"], f["latency_ms"], f["note"]));
+        }
+        for c in s["coins"].as_array().unwrap() {
+            check(c["coin"].as_str().unwrap(), c["price"].is_number() && c["share"].is_number(), format!("price {} buyers {} drift {}", c["price"], c["share"], c["drift"]));
+        }
+        println!("     funding {:?}", engine().live().funding);
+        for (k, v) in s["notes"].as_object().unwrap() {
+            println!("     {k}: {v}");
+        }
+        println!("     opportunities {}", s["opportunities"]);
+        match crypto::report(&db, "ETH", Some(0.08), 0.0095, false).await {
+            Ok(r) => check("crypto report", r.checks.iter().all(|c| c.value != "unfilled"), format!("{:?}", r.checks.iter().map(|c| format!("{}={}", c.id, c.value)).collect::<Vec<_>>())),
+            Err(e) => check("crypto report", false, e),
+        }
+        let (priced, errors) = events::weather(&db).await;
+        let two_sided = priced.iter().filter(|x| x.market.yes_bid.is_some() && x.market.yes_ask.is_some()).count();
+        check("weather", !priced.is_empty(), format!("{} contracts, {two_sided} quoted both ways, {} for today, errors {errors:?}", priced.len(), priced.iter().filter(|x| x.today).count()));
+        for x in priced.iter().take(8) {
+            println!("     {} {}: ours {:.0}% bid {:?} ask {:?}", x.market.ticker, x.market.kind, x.p * 100.0, x.market.yes_bid, x.market.yes_ask);
+        }
+        match kalshi::programs(&db).await {
+            Ok(p) => check("incentives", !p.is_empty(), format!("{} programs, first {:?}", p.len(), p.first())),
+            Err(e) => check("incentives", false, e),
+        }
+        let mut r = Report::default();
+        match liquidity_farmer::pass(None, &db, &mut r).await {
+            Ok(()) => println!("     farms {:?}", read(&engine().farms).iter().take(3).collect::<Vec<_>>()),
+            Err(e) => check("farming", false, e),
+        }
+        for s in ["KXBTC15M", "KXBTCD"] {
+            match kalshi::open_markets(&db, s).await {
+                Ok(m) => check(s, m.iter().any(|m| m.close > now() && !m.kind.is_empty()), format!("{} open, first {:?}", m.len(), m.first())),
+                Err(e) => check(s, false, e),
+            }
+        }
+        for (name, url) in [("Kalshi", "https://external-api.kalshi.com/trade-api/v2/exchange/status"), ("Coinbase", "https://api.exchange.coinbase.com/time")] {
+            let mut ms = vec![];
+            for _ in 0..6 {
+                let t = std::time::Instant::now();
+                let _ = get(&db, url, 0).await;
+                ms.push(t.elapsed().as_millis());
+            }
+            println!("     {name} request times, first includes connecting: {ms:?} ms");
+        }
+        let m = macro_line(&db).await;
+        check("FRED", !m.contains("None"), m);
+        assert!(bad.is_empty(), "not working: {bad:?}");
+    }
+
+    async fn macro_line(db: &Path) -> String {
+        let m = crate::feeds::catalysts::macro_data(db).await;
+        format!("inflation {:?} fed funds {:?} unemployment {:?}", m.cpi_yoy, m.fed_funds, m.unemployment)
+    }
 }

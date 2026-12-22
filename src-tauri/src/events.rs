@@ -245,7 +245,15 @@ pub async fn flatten(d: &Desk<'_>, mut b: Bet, r: &mut Report) -> Result<(), Str
 
 /// Money free for bets, and the whole account they are sized against.
 pub async fn funds(d: &Desk<'_>, bets: &[Bet]) -> Result<(f64, f64), String> {
-    let cash = if d.live { kalshi::balance(d.keys.as_ref().ok_or("Kalshi is not connected")?).await? } else { paper_cash(bets) };
+    let cash = if !d.live {
+        paper_cash(bets)
+    } else if let Some(known) = engine::engine().cash() {
+        known
+    } else {
+        let read = kalshi::balance(d.keys.as_ref().ok_or("Kalshi is not connected")?).await?;
+        engine::engine().set_cash(Some(read));
+        read
+    };
     Ok((cash, d.other_equity.max(0.0) + cash))
 }
 
@@ -291,6 +299,7 @@ pub async fn submit(d: &Desk<'_>, m: &kalshi::Market, o: Order<'_>, r: &mut Repo
         b.state = "sending".into();
         save(d.db, &b)?;
         let keys = d.keys.as_ref().ok_or("Kalshi is not connected")?;
+        engine::engine().set_cash(None); // about to change
         let style = match o.take {
             Some(true) => Style::AllNow,
             Some(false) => Style::Now,
@@ -371,7 +380,7 @@ pub struct Priced {
 /// Every open daily-high contract with a probability from official weather data.
 pub async fn weather(path: &Path) -> (Vec<Priced>, Vec<String>) {
     let (mut out, mut errors) = (vec![], vec![]);
-    for city in &catalysts::CITIES {
+    let cities = futures_util::future::join_all(catalysts::CITIES.iter().map(|city| async move {
         let found = async {
             let forecast = catalysts::forecast(path, city).await?;
             let today = catalysts::read_rest_of_today(&forecast);
@@ -396,6 +405,9 @@ pub async fn weather(path: &Path) -> (Vec<Priced>, Vec<String>) {
             Ok::<_, String>(xs)
         }
         .await;
+        (city, found)
+    })).await;
+    for (city, found) in cities {
         match found {
             Ok(xs) => out.extend(xs),
             Err(e) => errors.push(format!("{} weather: {e}", city.name)),

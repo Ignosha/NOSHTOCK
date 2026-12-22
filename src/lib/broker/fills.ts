@@ -28,7 +28,8 @@ export function readFill(reply: any, id: string): Fill | null {
 export async function confirmFill(read: () => Promise<any>, id: string, wait = 2_000, tries = 10): Promise<Fill | null> {
   let last: Fill | null = null;
   for (let i = 0; i < tries; i++) {
-    await new Promise((r) => setTimeout(r, wait));
+    // Market orders usually fill at once, so the first look comes early.
+    await new Promise((r) => setTimeout(r, i === 0 ? Math.min(wait, 400) : wait));
     try {
       last = readFill(await read(), id) ?? last;
     } catch {

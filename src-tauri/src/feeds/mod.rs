@@ -9,18 +9,28 @@ pub mod shock_watcher;
 use crate::db;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri_plugin_http::reqwest;
+use crate::host::reqwest;
 
 pub fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
+/// One client for everything, so connections stay open between requests
+/// instead of paying for a new handshake every time.
 pub fn client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    if let Some(c) = CLIENT.get() {
+        return Ok(c.clone());
+    }
+    let c = reqwest::Client::builder()
+        .pool_idle_timeout(Duration::from_secs(90))
+        .tcp_keepalive(Duration::from_secs(30))
+        .tcp_nodelay(true)
         .timeout(Duration::from_secs(15))
         .user_agent("NOSHTOCK/0.2 (personal research desk; github.com/Ignosha/NOSHTOCK)")
         .build()
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    Ok(CLIENT.get_or_init(|| c).clone())
 }
 
 /// GET with a local cache, so repeated cycles do not hit rate limits.

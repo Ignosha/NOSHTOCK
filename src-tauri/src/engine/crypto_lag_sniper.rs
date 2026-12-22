@@ -3,7 +3,7 @@
 //! seconds of a CF Benchmarks index, which exchange prices only approximate, so
 //! the odds allow for that gap and trading stops when the averaging begins.
 
-use super::{engine, regime, ws_state::{COINBASE, KRAKEN}};
+use super::{engine, regime, ws_state::{now_ms, Live, COINBASE, KRAKEN}};
 use crate::events::{self, Desk, Order, Report};
 use crate::feeds::{kalshi, kalshi::Market, now};
 use crate::gate;
@@ -44,21 +44,66 @@ pub fn choose(m: &Market, p_yes: f64, hurdle: f64) -> Option<(bool, f64, f64)> {
     })
 }
 
-fn reading(coin: &str) -> Option<(f64, f64)> {
-    let l = engine().live();
+/// Contracts in their last minutes, with everything needed to judge them.
+#[derive(Default)]
+pub struct Armed {
+    pub contracts: Vec<(Market, &'static str)>,
+    pub at: i64,
+    pub trust: f64,
+    pub hurdle: f64,
+}
+
+pub struct Shot {
+    pub market: Market,
+    pub yes: bool,
+    pub p_raw: f64,
+    pub p: f64,
+    pub ask: f64,
+    pub secs: i64,
+}
+
+/// Judge every armed contract against prices already in memory. No waiting, no disk.
+pub fn look(a: &Armed, l: &Live, at_ms: i64) -> Vec<Shot> {
+    let mut out = vec![];
+    for (m, coin) in &a.contracts {
+        let secs = m.close - at_ms / 1000;
+        if !(60..180).contains(&secs) {
+            continue;
+        }
+        let mut m = m.clone();
+        if let Some((bid, bs, ask, az)) = l.kalshi_quote(&m.ticker) {
+            (m.yes_bid, m.bid_size, m.yes_ask, m.ask_size) = (Some(bid), bs, Some(ask), az);
+        } else if at_ms - a.at > 1_500 {
+            continue; // the last read is too old to trade on
+        }
+        let Some((spot, variance)) = reading(l, coin, at_ms) else { continue };
+        let Some(raw) = yes_chance(&m, spot, variance, secs) else { continue };
+        if let Some((yes, p, ask)) = choose(&m, gate::calibrate(raw, a.trust), a.hurdle) {
+            out.push(Shot { market: m, yes, p_raw: if yes { raw } else { 1.0 - raw }, p, ask, secs });
+        }
+    }
+    out
+}
+
+fn reading(l: &Live, coin: &str, at_ms: i64) -> Option<(f64, f64)> {
+    if l.silent(false, at_ms).is_some() {
+        return None;
+    }
     let (a, b) = (l.price(COINBASE, coin)?, l.price(KRAKEN, coin)?);
     if (a / b - 1.0).abs() > 0.0005 {
         return None; // the exchanges disagree
     }
     let bars = l.bars.get(coin).filter(|x| x.len() >= 30)?;
     let last: Vec<_> = bars.iter().rev().take(30).copied().collect();
-    if now() - last[0][0] as i64 > 180 {
+    if at_ms / 1000 - last[0][0] as i64 > 180 {
         return None;
     }
     Some((a, (regime::gk_variance(&last)? / 60.0).max(1e-9)))
 }
 
-async fn take(d: &Desk<'_>, m: &Market, yes: bool, p_raw: f64, p: f64, ask: f64, r: &mut Report) -> Result<String, String> {
+pub async fn take(d: &Desk<'_>, s: &Shot, r: &mut Report) -> Result<String, String> {
+    let Shot { market: m, yes, p_raw, p, ask, .. } = s;
+    let (yes, p_raw, p, ask) = (*yes, *p_raw, *p, *ask);
     let bets = events::all(d.db)?;
     let (cash, total) = events::funds(d, &bets).await?;
     if let Some(why) = events::refuse(&bets, m, "lag", d.live, &d.held, total, now()) {
@@ -74,35 +119,26 @@ async fn take(d: &Desk<'_>, m: &Market, yes: bool, p_raw: f64, p: f64, ask: f64,
     Ok(format!("{} {}×: {}", if d.live { "live" } else { "paper" }, b.contracts, b.state))
 }
 
-async fn scan(db: &Path) -> Result<usize, String> {
-    let trust = events::lag_trust(db)?;
-    let hurdle = events::hurdle(db);
-    let mut seen = 0;
-    for (series, coin) in SERIES {
-        let Some((spot, variance)) = reading(coin) else { continue };
-        let Ok(ms) = kalshi::open_markets(db, series).await else { continue };
-        for m in ms {
-            let secs = m.close - now();
-            if !(60..180).contains(&secs) {
-                continue;
-            }
-            seen += 1;
-            let Some(raw) = yes_chance(&m, spot, variance, secs) else { continue };
-            let Some((yes, p, ask)) = choose(&m, gate::calibrate(raw, trust), hurdle) else { continue };
-            let status = match engine().desk(db) {
-                None => "seen; trading is off".into(),
-                Some(d) => {
-                    let _one = events::LOCK.lock().await;
-                    let mut r = Report::default();
-                    let s = take(&d, &m, yes, if yes { raw } else { 1.0 - raw }, p, ask, &mut r).await.unwrap_or_else(|e| e);
-                    super::record(r);
-                    s
-                }
-            };
-            engine().opp("Crypto lag", format!("{} {}", events::side(yes), m.ticker), format!("{:.0}¢, estimated at {:.0}%, {secs}s left", ask * 100.0, p * 100.0), status);
+/// Read the contracts about to close and hand them to the hot path.
+async fn arm(db: &Path) -> Result<usize, String> {
+    let desk = engine().desk(db);
+    let warm = async {
+        if let Some(d) = desk.as_ref().filter(|d| d.live) {
+            let _ = events::funds(d, &[]).await;
         }
+    };
+    // Every series, and the cash to pay with, in one round trip.
+    let (books, _) = tokio::join!(futures_util::future::join_all(SERIES.iter().map(|(s, _)| kalshi::open_markets(db, s))), warm);
+    let mut contracts = vec![];
+    for ((_, coin), ms) in SERIES.iter().zip(books) {
+        contracts.extend(ms.unwrap_or_default().into_iter().filter(|m| (60..185).contains(&(m.close - now()))).map(|m| (m, *coin)));
     }
-    Ok(seen)
+    let n = contracts.len();
+    if engine().keys().is_some() {
+        engine().live_mut().watch.extend(contracts.iter().map(|c| c.0.ticker.clone()));
+    }
+    super::hot_path::arm(Armed { contracts, at: now_ms(), trust: events::lag_trust(db)?, hurdle: events::hurdle(db) });
+    Ok(n)
 }
 
 pub async fn run(db: PathBuf) {
@@ -110,15 +146,16 @@ pub async fn run(db: PathBuf) {
         // Every one of these closes on a quarter hour.
         let left = 900 - now().rem_euclid(900);
         if !(60..180).contains(&left) {
+            super::hot_path::arm(Armed::default());
             engine().note("lag", format!("next window in {}s", (left - 180).rem_euclid(900)));
             tokio::time::sleep(Duration::from_secs(1)).await;
             continue;
         }
-        match scan(&db).await {
+        match arm(&db).await {
             Ok(n) => engine().note("lag", format!("watching {n} contracts, {left}s left")),
             Err(e) => engine().note("lag", e),
         }
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        tokio::time::sleep(Duration::from_millis(700)).await;
     }
 }
 
@@ -135,6 +172,28 @@ mod tests {
         assert!(near > 0.8 && late > near && late < 1.0);
         assert!(above(100.1, 100.0, v, 59).is_none());
         assert!(above(0.0, 100.0, v, 120).is_none());
+    }
+
+    #[test]
+    fn judges_from_memory_and_refuses_stale_prices() {
+        let mut l = Live::default();
+        let at = 1_000_000_000;
+        l.alive(COINBASE, at);
+        l.alive(KRAKEN, at);
+        for v in [COINBASE, KRAKEN] {
+            l.tick(v, "BTC", at, 100.5);
+        }
+        for i in 0..40 {
+            l.trade("BTC", at - (39 - i) * 60_000, 100.5 + 0.02 * (i % 2) as f64, 1.0);
+        }
+        let m = Market { ticker: "KXBTC15M-X".into(), event: "E".into(), title: String::new(), yes_bid: Some(0.6), yes_ask: Some(0.7), kind: "greater_or_equal".into(), floor: Some(100.0), cap: None, status: "active".into(), result: String::new(), bid_size: 5.0, ask_size: 5.0, close: at / 1000 + 120 };
+        let mut a = Armed { contracts: vec![(m, "BTC")], at, trust: 1.0, hurdle: 0.0 };
+        let shots = look(&a, &l, at);
+        assert!(shots.len() == 1 && shots[0].yes && shots[0].p > 0.95);
+        a.at = at - 2_000;
+        assert!(look(&a, &l, at).is_empty());
+        a.at = at + 6_000;
+        assert!(look(&a, &l, at + 6_000).is_empty()); // feeds gone quiet
     }
 
     #[test]

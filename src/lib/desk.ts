@@ -127,6 +127,13 @@ export interface PreparedOrder {
   optionId: string | null;
 }
 
+let pairList: { at: number; pairs: string[] } | null = null;
+/** Coins Robinhood trades. The list rarely changes, so it is read every ten minutes. */
+export async function tradablePairs(): Promise<string[]> {
+  if (!pairList || Date.now() - pairList.at > 600_000) pairList = { at: Date.now(), pairs: rhPairs(await robinhood.currencyPairs()) };
+  return pairList.pairs;
+}
+
 /** Read every live input the gate needs and judge the intent. Records the decision. */
 export async function prepare(intent: OrderIntent): Promise<PreparedOrder> {
   const s = store.settings();
@@ -140,6 +147,13 @@ export async function prepare(intent: OrderIntent): Promise<PreparedOrder> {
   const scope = store.accountScope(s);
   if (intent.venue !== s.venue) throw new Error("Venue changed. Create a new order.");
   const policy = store.policy();
+  // Getting out needs a price, the position and the broker's review. History, news
+  // and the order book only matter for getting in, so a sale never waits for them.
+  const closing = intent.side === "sell" && intent.instrument !== "option";
+  const reading = Promise.allSettled([getQuote(intent.symbol), closing ? Promise.reject(new Error("not needed")) : getDaily(intent.symbol, "2y"), closing ? Promise.reject(new Error("not needed")) : getDaily("SPY", "2y")]);
+  const reviewing = intent.venue === "robinhood" && robinhood.state === "connected" && s.rhAccount && intent.instrument === "equity"
+    ? robinhood.reviewEquity(equityArgs(intent, s.rhAccount)).then((r) => ({ r, e: null }), (e) => ({ r: null, e }))
+    : null;
   const account = await readAccount().catch(() => null);
   const day = store.day(scope);
   if (account?.equity != null && day.startEquity == null) {
@@ -148,7 +162,7 @@ export async function prepare(intent: OrderIntent): Promise<PreparedOrder> {
   }
   if (account?.equity != null) store.addSnapshot(account.equity, account.venue);
 
-  const [quoteR, dailyR, benchR] = await Promise.allSettled([getQuote(intent.symbol), getDaily(intent.symbol, "2y"), getDaily("SPY", "2y")]);
+  const [quoteR, dailyR, benchR] = await reading;
   let quote = quoteR.status === "fulfilled" ? quoteR.value : null;
   if (quote && intent.instrument === "crypto") {
     // The exchange stream is seconds fresher than the public quote.
@@ -184,32 +198,27 @@ export async function prepare(intent: OrderIntent): Promise<PreparedOrder> {
       }
     }
     if (intent.instrument === "equity") {
-      try {
-        const q = rhQuotePrice(await robinhood.quotes([intent.symbol]), intent.symbol);
-        if (q != null) brokerQuote = { price: q, source: "Robinhood" };
-      } catch {
-        /* stays null → rule reports it */
-      }
-      try {
-        const b = rhBook(await robinhood.priceBook([intent.symbol]), intent.symbol);
-        if (b) book = { ...b, source: "Robinhood Level 2" };
-      } catch {
-        /* stays null */
-      }
+      const [q, b] = await Promise.all([
+        robinhood.quotes([intent.symbol]).then((r) => rhQuotePrice(r, intent.symbol), () => null),
+        closing ? null : robinhood.priceBook([intent.symbol]).then((r) => rhBook(r, intent.symbol), () => null),
+      ]);
+      // Anything unread stays null, and the gate reports it.
+      if (q != null) brokerQuote = { price: q, source: "Robinhood" };
+      if (b) book = { ...b, source: "Robinhood Level 2" };
     }
     if (intent.venue === "robinhood" && s.rhAccount) {
       try {
         if (intent.instrument === "crypto") {
           if (!s.rhRhsAccount) throw new Error("No crypto (rhs) account number; reselect the agentic account in Settings");
           if (!account?.cryptoRead || !brokerQuote) throw new Error("Missing crypto positions or matching broker quote");
-          const pairs = rhPairs(await robinhood.currencyPairs());
+          const [pairs, r] = await Promise.all([tradablePairs(), robinhood.previewCrypto(cryptoArgs(intent, s.rhRhsAccount))]);
           if (!pairs.includes(intent.symbol)) throw new Error("Robinhood pair unavailable");
-          const r = await robinhood.previewCrypto(cryptoArgs(intent, s.rhRhsAccount));
           const alerts = cryptoPreviewAlerts(r, { symbol: intent.symbol, side: intent.side, type: intent.orderType });
           brokerReview = { alerts, ok: alerts.length === 0 };
         } else if (intent.instrument === "equity") {
-          const r = await robinhood.reviewEquity(equityArgs(intent, s.rhAccount));
-          const alerts = reviewAlerts(r);
+          const got = await reviewing!;
+          if (got.e) throw got.e;
+          const alerts = reviewAlerts(got.r);
           brokerReview = { alerts, ok: alerts.length === 0 };
         } else if (intent.option) {
           optionId = rhOptionId(
@@ -274,7 +283,9 @@ export async function prepare(intent: OrderIntent): Promise<PreparedOrder> {
     openPositions: account?.positions.length ?? 0,
     heldQuantity: held?.quantity ?? 0,
     currentPositionValue: symValue,
-    quote: quote ? { price: quote.price, asOf: quote.asOf, readAt: quote.readAt, source: quote.source } : null,
+    quote: quote ? { price: quote.price, asOf: quote.asOf, readAt: quote.readAt, source: quote.source }
+      // To get out, Robinhood's own price is enough when the public one cannot be read.
+      : closing && brokerQuote ? { price: brokerQuote.price, asOf: Date.now(), readAt: Date.now(), source: brokerQuote.source } : null,
     brokerQuote,
     sessionOpen: quote ? sessionOpen(quote) : null,
     signal,

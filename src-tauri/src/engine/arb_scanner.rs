@@ -1,7 +1,7 @@
 //! Contracts that contradict each other: a full set of outcomes, or two rungs
 //! of one ladder, that together cost less than the dollar one of them must pay.
 
-use super::engine;
+use super::{engine, ws_state::now_ms};
 use crate::events::{self, Desk, Order, Report};
 use crate::feeds::{kalshi, kalshi::Market, now};
 use crate::gate;
@@ -112,20 +112,43 @@ async fn fire(d: &Desk<'_>, f: &Found, ms: &[Market], r: &mut Report) -> Result<
             return Ok(why);
         }
     }
+    if legs.len() != f.legs.len() {
+        return Ok("a contract is no longer listed".into());
+    }
     // Thinnest first: if any leg is going to miss, find out before buying the rest.
     legs.sort_by(|a, b| size(a.1, a.0.yes).total_cmp(&size(b.1, b.0.yes)));
-    let mut bought = vec![];
-    for (l, m) in &legs {
-        let price = ask(m, l.yes).ok_or("quote vanished")?;
-        let order = Order { kind: "arb", yes: l.yes, price, contracts: 1, p_raw: price, p_used: price, source: f.what, take: Some(true) };
-        let miss = match events::submit(d, m, order, r).await {
-            Ok(b) if b.state == "filled" => {
-                bought.push(b);
-                continue;
-            }
-            Ok(b) => b.state,
-            Err(e) => e,
-        };
+    let buy = |l: &Leg, m: &Market| {
+        let (yes, price, m) = (l.yes, ask(m, l.yes), m.clone());
+        async move {
+            let mut own = Report::default();
+            let price = price.ok_or("quote vanished".to_string());
+            let got = match price {
+                Ok(price) => events::submit(d, &m, Order { kind: "arb", yes, price, contracts: 1, p_raw: price, p_used: price, source: f.what, take: Some(true) }, &mut own).await,
+                Err(e) => Err(e),
+            };
+            (got, own)
+        }
+    };
+    let (mut bought, mut miss) = (vec![], None);
+    let mut note = |(got, own): (Result<crate::db::Bet, String>, Report), r: &mut Report| {
+        r.log.extend(own.log);
+        r.changed.extend(own.changed);
+        match got {
+            Ok(b) if b.state == "filled" => bought.push(b),
+            Ok(b) => miss = Some(b.state),
+            Err(e) => miss = Some(e),
+        }
+    };
+    let first = buy(legs[0].0, legs[0].1).await;
+    let ok = matches!(&first.0, Ok(b) if b.state == "filled");
+    note(first, r);
+    if ok {
+        // The hardest leg is in, so send all the others together.
+        for x in futures_util::future::join_all(legs[1..].iter().map(|(l, m)| buy(l, m))).await {
+            note(x, r);
+        }
+    }
+    if let Some(miss) = miss {
         let held = bought.len();
         for b in bought {
             events::flatten(d, b, r).await?;
@@ -162,27 +185,45 @@ async fn universe(db: &Path) -> Result<Vec<Found>, String> {
 /// to a contradiction are read again every two seconds.
 pub async fn run(db: PathBuf) {
     let mut near: Vec<Found> = vec![];
-    let mut read_at = 0;
+    let (mut read_at, mut quoted_at) = (0, 0);
+    let mut ms: Vec<Market> = vec![];
+    let mut tried: HashMap<String, i64> = HashMap::new();
     loop {
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        tokio::time::sleep(Duration::from_millis(250)).await;
         if now() - read_at > 300 {
             read_at = now();
             match universe(&db).await {
-                Ok(f) => near = f,
+                Ok(f) => {
+                    near = f;
+                    if engine().keys().is_some() {
+                        engine().live_mut().watch.extend(near.iter().flat_map(|f| f.legs.iter().map(|l| l.ticker.clone())));
+                    }
+                }
                 Err(e) => { near.clear(); engine().note("arb", e); }
             }
         }
         if near.is_empty() {
             continue;
         }
-        let tickers: Vec<&str> = near.iter().flat_map(|f| f.legs.iter().map(|l| l.ticker.as_str())).collect();
-        let Ok((ms, _)) = kalshi::page(&db, &format!("limit=1000&tickers={}", tickers.join(","))).await else { continue };
+        if now_ms() - quoted_at >= 2_000 {
+            let tickers: Vec<&str> = near.iter().flat_map(|f| f.legs.iter().map(|l| l.ticker.as_str())).collect();
+            ms = kalshi::page(&db, &format!("limit=1000&tickers={}", tickers.join(","))).await.map(|p| p.0).unwrap_or_default();
+            quoted_at = now_ms();
+        } else {
+            // Between reads, only streamed prices are fresh enough to act on.
+            let l = engine().live();
+            ms.retain_mut(|m| match l.kalshi_quote(&m.ticker) {
+                Some((b, bs, a, az)) => { (m.yes_bid, m.bid_size, m.yes_ask, m.ask_size) = (Some(b), bs, Some(a), az); true }
+                None => false,
+            });
+        }
         for f in &mut near {
             let Some(c) = cost(&f.legs, &ms) else { continue };
             f.cost = c;
-            if c >= MAX_COST {
+            if c >= MAX_COST || now() - tried.get(&f.event).copied().unwrap_or(0) < 10 {
                 continue;
             }
+            tried.insert(f.event.clone(), now());
             let title = format!("{} · {}", f.what, f.event);
             let status = match engine().desk(&db) {
                 None => "seen; trading is off".to_string(),

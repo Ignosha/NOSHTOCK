@@ -105,16 +105,26 @@ pub async fn report(db_path: &Path, coin: &str, expected_move: Option<f64>, fee_
     }
     let product = format!("{coin}-USD");
     let cb = "https://api.exchange.coinbase.com/products";
-    let book = get(db_path, &format!("{cb}/{product}/book?level=2"), 0).await.ok().and_then(|v| read_book(&v));
-    let bars = get(db_path, &format!("{cb}/BTC-USD/candles?granularity=3600"), 300).await.map(|v| read_candles(&v)).unwrap_or_default();
-    let own = if coin == "BTC" { bars.clone() } else { get(db_path, &format!("{cb}/{product}/candles?granularity=3600"), 300).await.map(|v| read_candles(&v)).unwrap_or_default() };
+    // Everything at once: a breakout cannot wait for seven replies in a row.
+    let urls = [format!("{cb}/{product}/book?level=2"), format!("{cb}/BTC-USD/candles?granularity=3600"), format!("{cb}/{product}/candles?granularity=3600")];
+    let (book, bars, own, futures, mood, tvl_7d) = tokio::join!(
+        get(db_path, &urls[0], 0),
+        get(db_path, &urls[1], 300),
+        get(db_path, &urls[2], 300),
+        get(db_path, "https://futures.kraken.com/derivatives/api/v3/tickers", 300),
+        get(db_path, "https://api.alternative.me/fng/?limit=1", 3600),
+        get(db_path, "https://api.llama.fi/v2/historicalChainTvl", 6 * 3600),
+    );
+    let book = book.ok().and_then(|v| read_book(&v));
+    let bars = bars.map(|v| read_candles(&v)).unwrap_or_default();
+    let own = own.map(|v| read_candles(&v)).unwrap_or_default();
+    let futures = futures.ok().and_then(|v| read_funding(&v, &coin));
+    let mood = mood.ok().and_then(|v| read_mood(&v));
+    let tvl_7d = tvl_7d.ok().and_then(|v| read_tvl_change(&v));
     let fresh = own.last().is_some_and(|b| now() - b[0] as i64 <= 2 * 3600);
     let state = fresh.then(|| regime::classify(&own)).flatten();
     let slippage_bps = db::slippage(&db::open(db_path)?, "robinhood").unwrap_or(0.0);
     let streamed = engine().live().funding.get(&coin).copied();
-    let futures = get(db_path, "https://futures.kraken.com/derivatives/api/v3/tickers", 300).await.ok().and_then(|v| read_funding(&v, &coin));
-    let mood = get(db_path, "https://api.alternative.me/fng/?limit=1", 3600).await.ok().and_then(|v| read_mood(&v));
-    let tvl_7d = get(db_path, "https://api.llama.fi/v2/historicalChainTvl", 6 * 3600).await.ok().and_then(|v| read_tvl_change(&v));
     {
         let conn = db::open(db_path)?;
         if let Some((s, i)) = book {

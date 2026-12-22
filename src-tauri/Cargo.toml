@@ -44,5 +44,8 @@ keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
 [profile.release]
 lto = true
 codegen-units = 1
-opt-level = "s"
+opt-level = 3
 strip = true
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }

@@ -34,7 +34,7 @@ export interface EngineStatus {
   feeds: { name: string; age_ms: number | null; latency_ms: number | null; note: string; primary: boolean }[];
   coins: { coin: string; price: number | null; regime: string | null; volatility: number | null; hurst: number | null; share: number | null; drift: number | null; lead: number | null }[];
   prices: Record<string, number>;
-  slippage_robinhood: number | null; slippage_kalshi: number | null; brier: number | null; trust: number; resolved: number;
+  slippage_robinhood: number | null; slippage_kalshi: number | null; speed_robinhood: number | null; speed_kalshi: number | null; brier: number | null; trust: number; resolved: number;
   notes: Record<string, string>; opportunities: Opportunity[]; farms: Farm[]; shocks: string[];
 }
 export async function engineStatus(): Promise<EngineStatus> {

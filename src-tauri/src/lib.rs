@@ -14,8 +14,7 @@
 //!   with their existing Claude login than with an API key.
 
 use serde::Serialize;
-use sha2::{Digest, Sha256};
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -29,14 +28,15 @@ pub mod engine;
 pub mod events;
 pub mod feeds;
 pub mod gate;
+pub mod host;
+pub mod ledger;
+
+use ledger::*;
 
 const KEYRING_SERVICE: &str = "app.noshtock.desk";
 /// Fixed so the redirect URI registered with Robinhood's authorization
 /// server stays valid between launches.
 pub const OAUTH_PORT: u16 = 47913;
-const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
-
-struct LedgerLock(Mutex<()>);
 
 // ───────────────────────────── secrets ─────────────────────────────
 
@@ -68,17 +68,6 @@ fn secret_delete(name: String) -> Result<(), String> {
 
 // ───────────────────────────── ledger ─────────────────────────────
 
-#[derive(Serialize, serde::Deserialize, Clone)]
-struct LedgerRecord {
-    seq: u64,
-    ts: u64,
-    prev: String,
-    hash: String,
-    /// The entry exactly as the page sent it. Hashed as bytes, so the
-    /// receipt does not depend on JSON key ordering.
-    payload: String,
-}
-
 #[derive(Serialize)]
 struct VerifyReport {
     ok: bool,
@@ -94,62 +83,9 @@ fn ledger_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir.join("ledger.jsonl"))
 }
 
-fn link_hash(seq: u64, ts: u64, prev: &str, payload: &str) -> String {
-    let mut h = Sha256::new();
-    h.update(format!("{seq}|{ts}|{prev}|").as_bytes());
-    h.update(payload.as_bytes());
-    hex::encode(h.finalize())
-}
-
-fn read_records(path: &PathBuf) -> Result<Vec<LedgerRecord>, String> {
-    if !path.exists() {
-        return Ok(vec![]);
-    }
-    let f = fs::File::open(path).map_err(|e| e.to_string())?;
-    let mut out = vec![];
-    for (i, line) in BufReader::new(f).lines().enumerate() {
-        let line = line.map_err(|e| e.to_string())?;
-        if line.trim().is_empty() {
-            continue;
-        }
-        let rec: LedgerRecord = serde_json::from_str(&line)
-            .map_err(|e| format!("ledger line {} unreadable: {e}", i + 1))?;
-        out.push(rec);
-    }
-    Ok(out)
-}
-
 #[tauri::command]
 fn ledger_append(app: AppHandle, payload: String) -> Result<LedgerRecord, String> {
-    append_record(&app, payload)
-}
-
-fn append_record(app: &AppHandle, payload: String) -> Result<LedgerRecord, String> {
-    serde_json::from_str::<serde_json::Value>(&payload)
-        .map_err(|e| format!("payload is not JSON: {e}"))?;
-    let lock = app.state::<LedgerLock>();
-    let _guard = lock.0.lock().map_err(|e| e.to_string())?;
-    let path = ledger_path(app)?;
-    let records = read_records(&path)?;
-    let (seq, prev) = match records.last() {
-        Some(r) => (r.seq + 1, r.hash.clone()),
-        None => (0, GENESIS.to_string()),
-    };
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|e| e.to_string())?
-        .as_millis() as u64;
-    let hash = link_hash(seq, ts, &prev, &payload);
-    let rec = LedgerRecord { seq, ts, prev, hash, payload };
-    let mut f = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .map_err(|e| e.to_string())?;
-    writeln!(f, "{}", serde_json::to_string(&rec).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
-    f.sync_all().map_err(|e| e.to_string())?;
-    Ok(rec)
+    append(&ledger_path(&app)?, payload)
 }
 
 #[tauri::command]
@@ -567,14 +503,14 @@ async fn macro_data(app: AppHandle) -> Result<feeds::catalysts::Macro, String> {
 async fn events_cycle(app: AppHandle, live: bool, other_equity: f64, held: Vec<String>) -> Result<events::Report, String> {
     let _one = events::LOCK.lock().await;
     let path = db_path(&app)?;
-    events::cycle(&events::Desk { db: &path, live, keys: kalshi_keys()?, other_equity, held }).await
+    events::cycle(&events::Desk { db: &path, live, keys: engine::engine().keys(), other_equity, held }).await
 }
 
 #[tauri::command]
 async fn events_propose(app: AppHandle, ticker: String, probability: f64, reason: String, live: bool, other_equity: f64, held: Vec<String>) -> Result<events::Report, String> {
     let _one = events::LOCK.lock().await;
     let path = db_path(&app)?;
-    let desk = events::Desk { db: &path, live, keys: kalshi_keys()?, other_equity, held };
+    let desk = events::Desk { db: &path, live, keys: engine::engine().keys(), other_equity, held };
     let market = feeds::kalshi::market(&path, &ticker).await?;
     let mut report = events::Report::default();
     let line = events::consider(&desk, &market, probability, &reason, &mut report).await?;
@@ -619,7 +555,6 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
-        .manage(LedgerLock(Mutex::new(())))
         .manage(bridge::Bridge::default())
         .invoke_handler(tauri::generate_handler![
             live_preflight,
@@ -652,7 +587,7 @@ pub fn run() {
         ])
         .setup(|app| {
             // Without the engine the feeds never connect, and that already blocks every new order.
-            if let Err(e) = engine::start(app.handle().clone()) {
+            if let Err(e) = host::set(app.handle().clone()).and_then(engine::start) {
                 eprintln!("engine: {e}");
             }
             Ok(())
@@ -691,6 +626,20 @@ mod tests {
         let b = link_hash(0, 1, GENESIS, "{\"a\":2}");
         assert_ne!(a, b);
         assert_eq!(a.len(), 64);
+    }
+
+    #[test]
+    fn finds_the_last_record_from_the_end() {
+        let path = std::env::temp_dir().join(format!("noshtock-ledger-{}.jsonl", std::process::id()));
+        let rec = |seq, size: usize| serde_json::to_string(&LedgerRecord { seq, ts: 1, prev: "p".into(), hash: "h".into(), payload: "x".repeat(size) }).unwrap();
+        fs::write(&path, format!("{}\n{}\n", rec(0, 10), rec(1, 200_000))).unwrap();
+        assert_eq!(last_record(&path).unwrap().unwrap().seq, 1);
+        fs::write(&path, format!("{}\n", rec(7, 5))).unwrap();
+        assert_eq!(last_record(&path).unwrap().unwrap().seq, 7);
+        fs::write(&path, "").unwrap();
+        assert!(last_record(&path).unwrap().is_none());
+        let _ = fs::remove_file(&path);
+        assert!(last_record(&path).unwrap().is_none());
     }
 
     #[test]

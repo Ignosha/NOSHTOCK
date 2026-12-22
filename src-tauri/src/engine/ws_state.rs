@@ -115,7 +115,7 @@ impl Live {
         })
     }
 
-    fn tick(&mut self, venue: &'static str, coin: &str, at: i64, price: f64) {
+    pub fn tick(&mut self, venue: &'static str, coin: &str, at: i64, price: f64) {
         let q = self.ticks.entry((venue, coin.to_string())).or_default();
         if q.back().is_some_and(|(t, _)| at - t < 100) {
             return;
@@ -179,9 +179,15 @@ impl Live {
     }
 
     pub fn kalshi_top(&self, ticker: &str) -> Option<(f64, f64)> {
+        self.kalshi_quote(ticker).map(|q| (q.0, q.2))
+    }
+
+    /// Streamed Yes bid, its size, Yes ask, its size.
+    pub fn kalshi_quote(&self, ticker: &str) -> Option<(f64, f64, f64, f64)> {
         let (yes, no) = self.kalshi.get(ticker)?;
-        let (b, a) = (*yes.keys().next_back()? as f64 / 1e4, 1.0 - *no.keys().next_back()? as f64 / 1e4);
-        (b < a).then_some((b, a))
+        let ((b, bs), (n, az)) = (yes.iter().next_back()?, no.iter().next_back()?);
+        let (b, a) = (*b as f64 / 1e4, 1.0 - *n as f64 / 1e4);
+        (b < a).then_some((b, *bs, a, *az))
     }
 }
 
@@ -317,6 +323,9 @@ async fn session(s: Source) -> Result<(), String> {
                     heard = now_ms();
                     if let Ok(v) = serde_json::from_str::<Value>(&t) {
                         (s.read)(&mut engine().live_mut(), &v, heard)?;
+                        if s.name == COINBASE || s.name == KALSHI {
+                            super::hot_path::wake();
+                        }
                     }
                 }
                 Some(Ok(Message::Pong(p))) => {

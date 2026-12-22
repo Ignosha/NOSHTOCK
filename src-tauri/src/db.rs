@@ -8,6 +8,8 @@ use std::path::Path;
 pub fn open(path: &Path) -> Result<Connection, String> {
     let db = Connection::open(path).map_err(|e| e.to_string())?;
     db.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e| e.to_string())?;
+    // Readers never wait for a writer, and a write does not wait for the disk.
+    db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;").map_err(|e| e.to_string())?;
     migrate(&db)?;
     Ok(db)
 }
@@ -124,6 +126,11 @@ pub fn save_fill(db: &Connection, venue: &str, symbol: &str, side: &str, decided
 /// Average cost of the last 20 fills at a venue.
 pub fn slippage(db: &Connection, venue: &str) -> Option<f64> {
     db.query_row("SELECT AVG(bps) FROM (SELECT bps FROM fills WHERE venue = ?1 ORDER BY filled_ms DESC LIMIT 20)", [venue], |r| r.get(0)).ok().flatten()
+}
+
+/// Average milliseconds from decision to confirmed fill, over the last 20.
+pub fn speed(db: &Connection, venue: &str) -> Option<f64> {
+    db.query_row("SELECT AVG(filled_ms - decided_ms) FROM (SELECT filled_ms, decided_ms FROM fills WHERE venue = ?1 ORDER BY filled_ms DESC LIMIT 20)", [venue], |r| r.get(0)).ok().flatten()
 }
 
 /// Forecast for the side bought and whether it won, oldest first. Forecasts

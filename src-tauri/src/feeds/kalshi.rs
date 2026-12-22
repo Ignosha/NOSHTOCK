@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use sha2::Sha256;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
-use tauri_plugin_http::reqwest::Method;
+use crate::host::reqwest::Method;
 
 const HOST: &str = "https://external-api.kalshi.com";
 const ROOT: &str = "/trade-api/v2";
@@ -156,6 +156,20 @@ fn parse_key(pem: &str) -> Result<RsaPrivateKey, String> {
     RsaPrivateKey::from_pkcs1_pem(pem.trim()).or_else(|_| RsaPrivateKey::from_pkcs8_pem(pem.trim())).map_err(|_| "The Kalshi private key is not a readable RSA key.".to_string())
 }
 
+/// Reading the key takes longer than signing with it, so the parsed key is kept.
+fn ready_key(pem: &str) -> Result<RsaPrivateKey, String> {
+    static READY: std::sync::Mutex<Option<(String, RsaPrivateKey)>> = std::sync::Mutex::new(None);
+    let mut ready = READY.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((p, k)) = ready.as_ref() {
+        if p == pem {
+            return Ok(k.clone());
+        }
+    }
+    let k = parse_key(pem)?;
+    *ready = Some((pem.to_string(), k.clone()));
+    Ok(k)
+}
+
 /// RSA-PSS over timestamp + method + path, without the query string.
 fn sign(key: RsaPrivateKey, ts: u128, method: &str, path: &str) -> String {
     let path = path.split('?').next().unwrap_or(path);
@@ -165,14 +179,14 @@ fn sign(key: RsaPrivateKey, ts: u128, method: &str, path: &str) -> String {
 
 pub fn ws_headers(keys: &Keys) -> Result<Vec<(&'static str, String)>, String> {
     let ts = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| e.to_string())?.as_millis();
-    let sig = sign(parse_key(&keys.pem)?, ts, "GET", "/trade-api/ws/v2");
+    let sig = sign(ready_key(&keys.pem)?, ts, "GET", "/trade-api/ws/v2");
     Ok(vec![("kalshi-access-key", keys.id.trim().to_string()), ("kalshi-access-timestamp", ts.to_string()), ("kalshi-access-signature", sig)])
 }
 
 async fn call(keys: &Keys, method: Method, path: &str, body: Option<Value>) -> Result<Value, String> {
     let full = format!("{ROOT}{path}");
     let ts = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| e.to_string())?.as_millis();
-    let signature = sign(parse_key(&keys.pem)?, ts, method.as_str(), &full);
+    let signature = sign(ready_key(&keys.pem)?, ts, method.as_str(), &full);
     let mut req = client()?
         .request(method, format!("{HOST}{full}"))
         .header("KALSHI-ACCESS-KEY", keys.id.trim())

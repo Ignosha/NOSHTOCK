@@ -32,6 +32,11 @@ jobs:
         run: |
           cargo test
           cargo build --example bridge_echo
+      - name: Live feeds (real exchanges, Kalshi, NOAA, FRED)
+        # Shows what each source answers today. An outage elsewhere must not fail the build.
+        continue-on-error: true
+        working-directory: src-tauri
+        run: cargo test live_feeds -- --ignored --nocapture
       - name: Unit and MCP bridge tests
         run: npx vitest run
       - run: npm run build
@@ -41,4 +46,35 @@ jobs:
         with:
           name: NOSHTOCK-Connect
           path: dist-connect/NOSHTOCK-Connect.mcpb
+          if-no-files-found: error
+
+  server:
+    # The engine without a window, for a small always-on Linux machine.
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-22.04, arch: x86_64 }
+          - { os: ubuntu-22.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-daemon
+      - name: Build
+        working-directory: src-daemon
+        run: cargo build --release
+      - name: Start, stream for 40 seconds, stop cleanly
+        working-directory: src-daemon
+        run: |
+          NOSHTOCK_DIR=$RUNNER_TEMP/nosh timeout --signal=TERM 40 ./target/release/noshtock_daemon || code=$?
+          test "${code:-0}" -eq 124 -o "${code:-0}" -eq 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: noshtock-server-${{ matrix.arch }}
+          path: |
+            src-daemon/target/release/noshtock_daemon
+            src-daemon/install.sh
+            src-daemon/README.md
           if-no-files-found: error

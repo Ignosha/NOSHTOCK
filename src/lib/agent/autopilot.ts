@@ -19,7 +19,7 @@ import { applyReview, FREE_AI, secondOpinion } from "./local";
 import { loadMemory, memoryBrief } from "../noshx/memory";
 import { sweep } from "./sweep";
 import { radar } from "../newsRadar";
-import { execute, prepare, readAccount, type AccountView, type PreparedOrder } from "../desk";
+import { execute, prepare, readAccount, tradablePairs, type AccountView, type PreparedOrder } from "../desk";
 import { getChain, daysToExpiry } from "../market/cboe";
 import { getDaily, getQuote, sessionOpen } from "../market/yahoo";
 import { atr as atrOf } from "../quant/indicators";
@@ -29,7 +29,7 @@ import { blocks, checkNews } from "./newsGuard";
 import { insidersFirst } from "./insiders";
 import { inBuyWindow, regime } from "./marketState";
 import { engineStatus, onEngine, runEvents, syncEngine } from "../events";
-import { rhPairs, robinhood } from "../broker/robinhood";
+import { robinhood } from "../broker/robinhood";
 import { CORE_SYMBOL, marks } from "./sleeves";
 import { computeSignal, sizePosition } from "../quant/signals";
 import { nativeLedger } from "../native";
@@ -148,7 +148,7 @@ function resize(acct: AccountView) {
 }
 
 async function renew(acct?: AccountView | null) {
-  const list = robinhood.state === "connected" ? await robinhood.currencyPairs().then(rhPairs, () => undefined) : undefined;
+  const list = robinhood.state === "connected" ? await tradablePairs().catch(() => undefined) : undefined;
   await syncEngine(timer != null, acct, list).catch((e) => say("warn", `Engine: ${(e as Error).message}`));
 }
 
@@ -170,7 +170,7 @@ async function checkBreakout(pos: AccountView["positions"][number], price: numbe
   return true;
 }
 
-/** Every five seconds while a breakout is held. */
+/** Every second while a breakout is held. */
 async function watchBreakouts() {
   const scope = store.accountScope(store.settings());
   const held = marks.breakouts(scope).filter((s) => !justSent("sell", s));

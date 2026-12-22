@@ -45,6 +45,7 @@ export default function DeskTelemetry() {
         <span className="num">buyers {c.share == null ? "—" : `${(c.share * 100).toFixed(0)}%`} · 10s {pct(c.drift)} · against Robinhood {pct(c.lead)} · volatility {c.volatility == null ? "—" : `${(c.volatility * 100).toFixed(0)}%`}</span>
       </div>)}
       <div className="line"><span>Slippage, last 20 fills</span><span className="num">Robinhood {s.slippage_robinhood?.toFixed(1) ?? "—"} bps · Kalshi {s.slippage_kalshi?.toFixed(1) ?? "—"} bps</span></div>
+      <div className="line"><span>Decision to confirmed fill</span><span className="num">Robinhood {s.speed_robinhood == null ? "—" : `${(s.speed_robinhood / 1000).toFixed(1)}s`} · Kalshi {s.speed_kalshi == null ? "—" : `${(s.speed_kalshi / 1000).toFixed(1)}s`}</span></div>
       <div className="line"><span>Brier score</span><span className="num">{s.brier?.toFixed(3) ?? "—"} · {s.resolved} resolved</span></div>
       <div className="line"><span>Bet size</span><span className="num">¼ Kelly, at most 15% of the account</span></div>
     </Section>

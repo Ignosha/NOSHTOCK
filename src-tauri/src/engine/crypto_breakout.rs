@@ -8,7 +8,6 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use tauri::Emitter;
 
 const LOOKBACK: usize = 50;
 
@@ -98,7 +97,7 @@ async fn seed(db: &Path, coin: &str) {
 pub async fn run(db: PathBuf) {
     let mut fired: HashMap<String, i64> = HashMap::new();
     loop {
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
         let missing: Vec<String> = { let l = engine().live(); l.coins.iter().filter(|c| l.books.contains_key(*c) && !l.seeded.contains(*c)).take(4).cloned().collect() };
         for c in &missing {
             seed(&db, c).await;
@@ -120,9 +119,7 @@ pub async fn run(db: PathBuf) {
             }
             fired.insert(s.coin.clone(), now());
             engine().opp("Breakout", s.coin.clone(), format!("volume {:.1}σ, buyers {:.0}% of the book, above {:.6}", s.z, s.share * 100.0, s.upper), "sent to the gate".into());
-            if let Some(app) = super::app() {
-                let _ = app.emit("breakout", &s);
-            }
+            crate::host::emit("breakout", s);
         }
     }
 }
