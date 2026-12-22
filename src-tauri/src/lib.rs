@@ -470,6 +470,23 @@ fn engine_status(app: AppHandle) -> Result<engine::Status, String> {
     engine::status(&db_path(&app)?)
 }
 
+/// A futures order the person asked for. It uses the same limits as the automatic ones.
+#[tauri::command]
+async fn futures_open(app: AppHandle, ticker: String, long: bool, dollars: f64, live: bool) -> Result<String, String> {
+    use engine::futures;
+    if !dollars.is_finite() || dollars <= 0.0 {
+        return Err("Enter an amount.".into());
+    }
+    let path = db_path(&app)?;
+    let perp = futures::markets(&path).await?.into_iter().find(|m| m.ticker == ticker).ok_or("That market is not trading.")?;
+    futures::open(&path, &perp, &futures::Idea { long, stop: 0.03, target: 0.06, why: "Placed by you" }, live, Some(dollars)).await
+}
+
+#[tauri::command]
+async fn futures_close(app: AppHandle, id: String) -> Result<String, String> {
+    engine::futures::close(&db_path(&app)?, &id, "closed by you").await
+}
+
 /// Read, or change, whether the app opens when the person logs in.
 #[tauri::command]
 fn open_at_login(app: AppHandle, on: Option<bool>) -> Result<bool, String> {
@@ -562,6 +579,8 @@ pub fn run() {
             engine_config,
             engine_status,
             engine_halt,
+            futures_open,
+            futures_close,
             open_at_login,
             record_fill,
             macro_data,

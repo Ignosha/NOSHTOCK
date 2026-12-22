@@ -1,0 +1,463 @@
+//! Perpetual futures on Kalshi, long or short. Robinhood gives agents no
+//! futures tool, so this goes to the exchange directly with the person's own
+//! key. Positions are never larger than the cash behind them: no borrowing.
+
+use super::regime::{self, Bar, Kind};
+use super::ws_state::{now_ms, BASE, COINBASE};
+use super::{engine, halt_reason, log, say};
+use crate::feeds::{kalshi, now, num};
+use crate::{db, host};
+use rusqlite::{params, Connection};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// Entry-tier fee for taking a price, used until the account's own rate is read.
+const FEE: f64 = 0.0012;
+pub const PAPER_START: f64 = 10.0;
+const RISK: f64 = 0.02;
+const DAILY_LOSS: f64 = 0.05;
+const MAX_A_DAY: usize = 6;
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Perp {
+    pub ticker: String,
+    pub title: String,
+    pub bid: f64,
+    pub ask: f64,
+    pub leverage: Option<f64>,
+    pub open: bool,
+    #[serde(skip)]
+    pub unit: f64,
+    #[serde(skip)]
+    pub tick: f64,
+    #[serde(skip)]
+    pub fractional: bool,
+}
+
+pub fn read_perp(m: &Value) -> Option<Perp> {
+    let (bid, ask) = (num(&m["bid"])?, num(&m["ask"])?);
+    if m["status"].as_str() != Some("active") || !(bid > 0.0 && ask >= bid) {
+        return None;
+    }
+    Some(Perp {
+        ticker: m["ticker"].as_str().filter(|t| kalshi::valid(t))?.into(),
+        title: m["title"].as_str().unwrap_or("").into(),
+        bid,
+        ask,
+        leverage: num(&m["leverage_estimate"]),
+        open: m["schedule"].is_null() || m["schedule"]["is_open"].as_bool() == Some(true),
+        unit: num(&m["contract_size"])? * num(&m["underlying_multiplier"]).unwrap_or(1.0),
+        tick: num(&m["tick_size"]).filter(|t| *t > 0.0).unwrap_or(0.0001),
+        fractional: m["fractional_trading_enabled"].as_bool() == Some(true),
+    })
+}
+
+pub fn coin_of(ticker: &str) -> Option<&'static str> {
+    let t = ticker.strip_prefix("KX").unwrap_or(ticker);
+    BASE.into_iter().find(|c| t == format!("{c}PERP"))
+}
+
+pub async fn markets(path: &Path) -> Result<Vec<Perp>, String> {
+    let v = crate::feeds::get(path, "https://external-api.kalshi.com/trade-api/v2/margin/markets?status=active", 0).await?;
+    Ok(v["markets"].as_array().ok_or("no futures list")?.iter().filter_map(read_perp).collect())
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Position {
+    pub id: String,
+    pub ticker: String,
+    pub live: bool,
+    pub long: bool,
+    pub contracts: f64,
+    pub entry: f64,
+    pub stop: f64,
+    pub target: f64,
+    pub fees: f64,
+    pub why: String,
+    pub opened: i64,
+    /// sending, open, unknown, failed or closed
+    pub state: String,
+    pub exit: Option<f64>,
+    pub pnl: Option<f64>,
+    pub closed: Option<i64>,
+    pub note: String,
+}
+
+pub fn migrate(c: &Connection) -> Result<(), String> {
+    c.execute_batch("CREATE TABLE IF NOT EXISTS futures (id TEXT PRIMARY KEY, ticker TEXT, live INTEGER, long INTEGER, contracts REAL, entry REAL, stop REAL, target REAL, fees REAL, why TEXT, opened INTEGER, state TEXT, exit REAL, pnl REAL, closed INTEGER, note TEXT);").map_err(|e| e.to_string())
+}
+pub fn all(c: &Connection) -> Result<Vec<Position>, String> {
+    let mut q = c.prepare("SELECT id, ticker, live, long, contracts, entry, stop, target, fees, why, opened, state, exit, pnl, closed, note FROM futures ORDER BY opened DESC").map_err(|e| e.to_string())?;
+    let rows = q
+        .query_map([], |r| Ok(Position { id: r.get(0)?, ticker: r.get(1)?, live: r.get(2)?, long: r.get(3)?, contracts: r.get(4)?, entry: r.get(5)?, stop: r.get(6)?, target: r.get(7)?, fees: r.get(8)?, why: r.get(9)?, opened: r.get(10)?, state: r.get(11)?, exit: r.get(12)?, pnl: r.get(13)?, closed: r.get(14)?, note: r.get(15)? }))
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
+fn put(path: &Path, p: &Position) -> Result<(), String> {
+    db::open(path)?
+        .execute("INSERT OR REPLACE INTO futures VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)", params![p.id, p.ticker, p.live, p.long, p.contracts, p.entry, p.stop, p.target, p.fees, p.why, p.opened, p.state, p.exit, p.pnl, p.closed, p.note])
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+fn read_all(path: &Path) -> Result<Vec<Position>, String> {
+    all(&db::open(path)?)
+}
+fn is_open(p: &Position) -> bool {
+    matches!(p.state.as_str(), "sending" | "open" | "unknown")
+}
+
+pub fn pnl(p: &Position, price: f64) -> f64 {
+    (price - p.entry) * p.contracts * if p.long { 1.0 } else { -1.0 } - p.fees - price * p.contracts * FEE
+}
+pub fn paper_cash(xs: &[Position]) -> f64 {
+    PAPER_START + xs.iter().filter(|p| !p.live).filter_map(|p| p.pnl).sum::<f64>()
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Idea {
+    pub long: bool,
+    /// Distances as fractions of price.
+    pub stop: f64,
+    pub target: f64,
+    pub why: &'static str,
+}
+
+/// Follow a trend either way, or fade a stretched price in a range.
+pub fn idea(bars: &[Bar], cost: f64) -> Option<Idea> {
+    let state = regime::classify(bars)?;
+    let (rsi, gap) = (regime::rsi(bars)?, regime::vwap_gap(bars)?);
+    let last = bars.last()?[4];
+    let recent = &bars[bars.len() - 15..];
+    let atr = recent.windows(2).map(|w| (w[1][2] - w[1][3]).max((w[1][2] - w[0][4]).abs()).max((w[1][3] - w[0][4]).abs())).sum::<f64>() / 14.0 / last;
+    let average = bars[bars.len() - 80..].iter().map(|b| b[4]).sum::<f64>() / 80.0;
+    let away = last / average - 1.0;
+    let x = match state.kind {
+        Kind::Shock => return None,
+        Kind::Trending if away > atr && rsi < 75.0 => Idea { long: true, stop: 2.0 * atr, target: 4.0 * atr, why: "Uptrend" },
+        Kind::Trending if away < -atr && rsi > 25.0 => Idea { long: false, stop: 2.0 * atr, target: 4.0 * atr, why: "Downtrend" },
+        Kind::MeanReverting if rsi < 30.0 && gap > 0.0 => Idea { long: true, stop: 1.5 * atr, target: gap, why: "Oversold in a range" },
+        Kind::MeanReverting if rsi > 70.0 && gap < 0.0 => Idea { long: false, stop: 1.5 * atr, target: -gap, why: "Overbought in a range" },
+        _ => return None,
+    };
+    // The target has to beat both fees and the spread three times over, and the stop.
+    (x.target >= 3.0 * cost && x.target > x.stop && x.stop > cost).then_some(x)
+}
+
+/// Contracts to trade: 2% of the account lost at the stop, never more than the cash behind it.
+pub fn size(p: &Perp, equity: f64, cash: f64, stop: f64, asked: Option<f64>) -> f64 {
+    let price = p.ask;
+    let risk = if stop > 0.0 { equity * RISK / stop } else { 0.0 };
+    let dollars = asked.unwrap_or(risk.min(equity * 0.5)).min(cash * 0.95);
+    let step = if p.fractional { 100.0 } else { 1.0 };
+    let n = (dollars / price * step + 1e-9).floor() / step;
+    if n > 0.0 { n } else { 0.0 }
+}
+
+pub fn exit(p: &Position, price: f64) -> Option<&'static str> {
+    let up = if p.long { 1.0 } else { -1.0 };
+    if (price - p.stop) * up <= 0.0 {
+        Some("stop hit")
+    } else if (price - p.target) * up >= 0.0 {
+        Some("target reached")
+    } else {
+        None
+    }
+}
+
+fn round_to(x: f64, tick: f64, up: bool) -> f64 {
+    let n = x / tick;
+    (if up { (n - 1e-6).ceil() } else { (n + 1e-6).floor() }).max(1.0) * tick
+}
+
+pub fn order_body(ticker: &str, id: &str, buy: bool, contracts: f64, price: f64, reduce: bool) -> Value {
+    json!({"ticker": ticker, "client_order_id": id, "side": if buy { "bid" } else { "ask" }, "count": format!("{contracts:.2}"), "price": format!("{price:.4}"), "time_in_force": "immediate_or_cancel", "self_trade_prevention_type": "taker_at_cross", "reduce_only": reduce})
+}
+
+/// Cash free for futures and the account's value, from the primary futures balance.
+pub fn read_balance(v: &Value) -> Option<(f64, f64)> {
+    let b = v["subaccount_balances"].as_array()?.iter().find(|b| b["subaccount"].as_i64() == Some(0))?;
+    let equity = num(&b["account_equity"])?;
+    Some(((equity - num(&b["initial_margin"]).unwrap_or(0.0) - num(&b["resting_orders_margin"]).unwrap_or(0.0)).max(0.0), equity))
+}
+
+async fn funds(live: bool, xs: &[Position]) -> Result<(f64, f64), String> {
+    if !live {
+        let cash = paper_cash(xs);
+        let tied: f64 = xs.iter().filter(|p| !p.live && is_open(p)).map(|p| p.entry * p.contracts).sum();
+        return Ok((cash - tied, cash));
+    }
+    let keys = engine().keys().ok_or("Add your Kalshi key in Settings first.")?;
+    read_balance(&kalshi::margin(&keys, "GET", "/margin/balance", None).await?).ok_or_else(|| "Futures balance not readable. Apply for perpetual futures on Kalshi first.".into())
+}
+
+/// Reasons not to open anything new.
+pub fn refuse(xs: &[Position], live: bool, equity: f64, at: i64) -> Option<String> {
+    let mine = || xs.iter().filter(|p| p.live == live);
+    if mine().any(|p| p.state == "unknown" || p.state == "sending") {
+        return Some("an earlier futures order was never confirmed; check Kalshi".into());
+    }
+    if mine().any(is_open) {
+        return Some("a futures position is already open".into());
+    }
+    if mine().filter(|p| at - p.opened < 86_400 && p.state != "failed").count() >= MAX_A_DAY {
+        return Some(format!("{MAX_A_DAY} futures trades already today"));
+    }
+    let today: f64 = mine().filter(|p| p.closed.is_some_and(|t| at - t < 86_400)).filter_map(|p| p.pnl).sum();
+    (today <= -DAILY_LOSS * equity).then(|| "futures daily loss limit reached".into())
+}
+
+/// Two futures orders can never be worked out from the same balance.
+static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub async fn open(path: &Path, perp: &Perp, idea: &Idea, live: bool, asked: Option<f64>) -> Result<String, String> {
+    let _one = LOCK.lock().await;
+    if let Some(why) = halt_reason(false) {
+        return Err(why);
+    }
+    if !perp.open {
+        return Err("this market is closed right now".into());
+    }
+    // The contract must be what we think it is before any money goes in.
+    if let Some(c) = coin_of(&perp.ticker) {
+        let spot = engine().live().price(COINBASE, c).ok_or("no live price to compare with")?;
+        let implied = (perp.bid + perp.ask) / 2.0 / perp.unit;
+        if (implied / spot - 1.0).abs() > 0.01 {
+            return Err(format!("the contract price ({implied:.2}) does not match {c} ({spot:.2})"));
+        }
+    }
+    let xs = read_all(path)?;
+    let (cash, equity) = funds(live, &xs).await?;
+    if let Some(why) = refuse(&xs, live, equity, now()) {
+        return Err(why);
+    }
+    let contracts = size(perp, equity, cash, idea.stop, asked);
+    if contracts <= 0.0 {
+        return Err(format!("one contract costs ${:.2} and ${cash:.2} is free", perp.ask));
+    }
+    let price = if idea.long { perp.ask } else { perp.bid };
+    let up = if idea.long { 1.0 } else { -1.0 };
+    let mut p = Position {
+        id: format!("fut-{}", now_ms()), ticker: perp.ticker.clone(), live, long: idea.long, contracts, entry: price,
+        stop: price * (1.0 - up * idea.stop), target: price * (1.0 + up * idea.target), fees: price * contracts * FEE, why: idea.why.into(),
+        opened: now(), state: "open".into(), exit: None, pnl: None, closed: None, note: String::new(),
+    };
+    if live {
+        // Recorded before it is sent, so a lost reply can never lead to a second order.
+        p.state = "sending".into();
+        put(path, &p)?;
+        let keys = engine().keys().ok_or("Add your Kalshi key in Settings first.")?;
+        let limit = round_to(price * (1.0 + up * 0.001), perp.tick, idea.long);
+        match kalshi::margin(&keys, "POST", "/margin/orders", Some(order_body(&p.ticker, &p.id, p.long, contracts, limit, false))).await {
+            Ok(v) => {
+                let filled = num(&v["fill_count"]).unwrap_or(0.0);
+                p.state = if filled > 0.0 { "open" } else { "failed" }.into();
+                p.contracts = filled;
+                if let Some(at) = num(&v["average_fill_price"]) {
+                    p.entry = at;
+                }
+                p.fees = num(&v["average_fee_paid"]).map_or(p.entry * filled * FEE, |f| f * filled);
+                if filled <= 0.0 {
+                    p.note = "not filled".into();
+                }
+            }
+            Err(e) => {
+                p.state = if e.starts_with("Kalshi HTTP 4") { "failed" } else { "unknown" }.into();
+                p.note = e;
+            }
+        }
+    }
+    put(path, &p)?;
+    let text = format!("{} futures {} {} × {} at ${:.4}: {} {}", if live { "LIVE" } else { "PAPER" }, if p.long { "LONG" } else { "SHORT" }, p.contracts, p.ticker, p.entry, p.state, p.note);
+    log(json!({"kind": "futures", "position": p}));
+    say(&text);
+    host::notify(&text);
+    if p.state == "open" { Ok(text) } else { Err(text) }
+}
+
+pub async fn close(path: &Path, id: &str, why: &str) -> Result<String, String> {
+    let _one = LOCK.lock().await;
+    let mut p = read_all(path)?.into_iter().find(|p| p.id == id && is_open(p)).ok_or("no such open position")?;
+    let perp = markets(path).await?.into_iter().find(|m| m.ticker == p.ticker).ok_or("no live price for this market")?;
+    let mut price = if p.long { perp.bid } else { perp.ask };
+    if p.live {
+        let keys = engine().keys().ok_or("Kalshi is not connected")?;
+        // What is really held decides, not our own record.
+        let v = kalshi::margin(&keys, "GET", "/margin/positions", None).await?;
+        let rows = v["positions"].as_array().ok_or("futures positions not readable")?;
+        let held = rows.iter().filter(|x| x["market_ticker"].as_str() == Some(&p.ticker)).filter_map(|x| num(&x["position"])).sum::<f64>();
+        if held == 0.0 {
+            p.note = "already closed at Kalshi; result estimated".into();
+        } else {
+            let n = held.abs().min(p.contracts.max(0.01));
+            let limit = round_to(price * if held > 0.0 { 0.995 } else { 1.005 }, perp.tick, held < 0.0);
+            let r = kalshi::margin(&keys, "POST", "/margin/orders", Some(order_body(&p.ticker, &format!("{}-x{}", p.id, now()), held < 0.0, n, limit, true))).await?;
+            let filled = num(&r["fill_count"]).unwrap_or(0.0);
+            if filled <= 0.0 {
+                return Err("the closing order did not fill; trying again".into());
+            }
+            price = num(&r["average_fill_price"]).unwrap_or(price);
+            if filled + 1e-9 < n {
+                // Bank the part that closed and keep managing the rest.
+                let part = Position { id: format!("{}-p{}", p.id, now()), contracts: filled, fees: p.fees * filled / p.contracts, ..p.clone() };
+                let gain = pnl(&part, price);
+                put(path, &Position { state: "closed".into(), exit: Some(price), pnl: Some(gain), closed: Some(now()), note: why.into(), ..part })?;
+                p.fees -= p.fees * filled / p.contracts;
+                p.contracts -= filled;
+                put(path, &p)?;
+                return Err("partly closed; closing the rest".into());
+            }
+        }
+    }
+    p.pnl = Some(pnl(&p, price));
+    p.exit = Some(price);
+    p.state = "closed".into();
+    p.closed = Some(now());
+    p.note = format!("{why} {}", p.note).trim().into();
+    put(path, &p)?;
+    let text = format!("{} futures {} closed ({why}): ${:.2}", if p.live { "LIVE" } else { "PAPER" }, p.ticker, p.pnl.unwrap_or(0.0));
+    log(json!({"kind": "futures", "position": p}));
+    say(&text);
+    host::notify(&text);
+    Ok(text)
+}
+
+/// Watch the open position every second and look for a new one every minute.
+/// Closing works even when Autopilot is off or the price feeds are down.
+pub async fn run(path: PathBuf) {
+    let (mut listed_at, mut looked_at) = (0, 0);
+    loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let open_now: Vec<Position> = read_all(&path).unwrap_or_default().into_iter().filter(|p| p.state == "open").collect();
+        if open_now.is_empty() && now() - listed_at < 15 {
+            continue;
+        }
+        let ms = match markets(&path).await {
+            Ok(m) => m,
+            Err(e) => {
+                engine().note("futures", e);
+                continue;
+            }
+        };
+        listed_at = now();
+        engine().set_perps(ms.clone());
+        for p in &open_now {
+            let Some(m) = ms.iter().find(|m| m.ticker == p.ticker) else { continue };
+            let price = if p.long { m.bid } else { m.ask };
+            let shock = coin_of(&p.ticker).is_some_and(|c| engine().live().regimes.get(c).is_some_and(|r| r.kind == Kind::Shock));
+            // In a shock, anything already losing is let go instead of waiting for the stop.
+            if let Some(why) = exit(p, price).or((shock && pnl(p, price) < 0.0).then_some("volatility shock")) {
+                if let Err(e) = close(&path, &p.id, why).await {
+                    say(&format!("Futures: {e}"));
+                }
+            }
+        }
+        if !open_now.is_empty() {
+            engine().note("futures", format!("{} open", open_now.len()));
+            continue;
+        }
+        let Some(live) = engine().futures_mode() else {
+            engine().note("futures", format!("{} markets listed; automatic trading is off", ms.len()));
+            continue;
+        };
+        if now() - looked_at < 60 {
+            continue;
+        }
+        looked_at = now();
+        if engine().live().shocks.get("crypto").is_some_and(|s| s.0 > now()) || crate::feeds::shock_watcher::release_window(now()) {
+            engine().note("futures", "paused: breaking news or a data release");
+            continue;
+        }
+        let mut best: Option<(f64, &Perp, Idea)> = None;
+        for m in &ms {
+            let Some(c) = coin_of(&m.ticker) else { continue };
+            // The same coin is not bet on twice.
+            if engine().holds(c) {
+                continue;
+            }
+            let bars = engine().live().hourly.get(c).cloned().unwrap_or_default();
+            let cost = 2.0 * FEE + (m.ask - m.bid) / m.ask;
+            if let Some(i) = idea(&bars, cost) {
+                let score = i.target / i.stop;
+                if best.as_ref().map_or(true, |b| score > b.0) {
+                    best = Some((score, m, i));
+                }
+            }
+        }
+        match best {
+            None => engine().note("futures", "no clear trend or stretch in BTC, ETH, SOL or XRP"),
+            Some((_, m, i)) => {
+                let result = open(&path, m, &i, live, None).await.unwrap_or_else(|e| e);
+                engine().note("futures", result.clone());
+                engine().opp("Futures", format!("{} {}", if i.long { "LONG" } else { "SHORT" }, m.ticker), format!("{}: stop {:.1}%, target {:.1}%", i.why, i.stop * 100.0, i.target * 100.0), result);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn perp() -> Perp {
+        read_perp(&json!({"ticker": "KXBTCPERP", "title": "BTC", "status": "active", "bid": "4.7700", "ask": "4.7710", "contract_size": "0.000100", "underlying_multiplier": "1", "tick_size": "0.0001", "fractional_trading_enabled": true, "schedule": null, "leverage_estimate": 4.9})).unwrap()
+    }
+    fn held(long: bool) -> Position {
+        Position { id: "a".into(), ticker: "KXBTCPERP".into(), live: false, long, contracts: 1.0, entry: 4.77, stop: if long { 4.70 } else { 4.84 }, target: if long { 4.90 } else { 4.64 }, fees: 0.0, why: String::new(), opened: 100, state: "open".into(), exit: None, pnl: None, closed: None, note: String::new() }
+    }
+
+    #[test]
+    fn reads_markets_and_refuses_broken_ones() {
+        let p = perp();
+        assert!(p.open && (p.bid / p.unit - 47_700.0).abs() < 1.0);
+        assert_eq!(coin_of("KXBTCPERP"), Some("BTC"));
+        assert_eq!(coin_of("KXGOLDPERP"), None);
+        assert!(read_perp(&json!({"ticker": "X", "status": "closed", "bid": "1", "ask": "2"})).is_none());
+        assert_eq!(read_balance(&json!({"subaccount_balances": [{"subaccount": 0, "account_equity": "10.00", "initial_margin": "2.00", "resting_orders_margin": "1.00"}]})), Some((7.0, 10.0)));
+    }
+
+    #[test]
+    fn trades_both_directions_only_when_it_pays() {
+        let bars = |slope: f64| (0..200).map(|i| { let f = |i: usize| 100.0 * (1.0 + slope * i as f64) * (1.0 + 0.004 * (i as f64 / 9.0).sin()); let (o, c) = (f(i), f(i + 1)); [i as f64, o, o.max(c) * 1.002, o.min(c) * 0.998, c, 10.0] }).collect::<Vec<Bar>>();
+        let (up, down) = (idea(&bars(0.0004), 0.0026), idea(&bars(-0.0004), 0.0026));
+        assert!(up.as_ref().map_or(true, |i| i.long) && down.as_ref().map_or(true, |i| !i.long));
+        assert!(up.is_some() || down.is_some());
+        assert_eq!(idea(&bars(0.0004), 0.05), None);
+        assert_eq!(idea(&bars(0.0004)[..50], 0.0026), None);
+    }
+
+    #[test]
+    fn never_trades_more_than_the_cash_behind_it() {
+        let p = perp();
+        assert!((size(&p, 10.0, 10.0, 0.01, None) - 1.04).abs() < 1e-9); // half the account
+        assert!(size(&p, 10.0, 10.0, 0.10, None) * p.ask <= 2.0);
+        assert!(size(&p, 10.0, 3.0, 0.01, Some(500.0)) * p.ask <= 3.0);
+        assert_eq!(size(&Perp { fractional: false, ..p }, 2.0, 2.0, 0.01, None), 0.0);
+    }
+
+    #[test]
+    fn exits_and_limits_work_both_ways() {
+        assert_eq!(exit(&held(true), 4.69), Some("stop hit"));
+        assert_eq!(exit(&held(true), 4.91), Some("target reached"));
+        assert_eq!(exit(&held(false), 4.85), Some("stop hit"));
+        assert_eq!(exit(&held(false), 4.60), Some("target reached"));
+        assert_eq!(exit(&held(false), 4.77), None);
+        assert!(pnl(&held(true), 4.90) > 0.12 && pnl(&held(false), 4.90) < -0.13);
+        assert!(refuse(&[held(true)], false, 10.0, 200).is_some());
+        assert!(refuse(&[held(true)], true, 10.0, 200).is_none());
+        let lost = Position { state: "closed".into(), pnl: Some(-0.6), closed: Some(150), ..held(true) };
+        assert!(refuse(&[lost.clone()], false, 10.0, 200).is_some());
+        assert!(refuse(&[lost], false, 10.0, 200_000).is_none());
+        let b = order_body("T", "i", false, 1.5, 4.7, true);
+        assert_eq!((b["side"].as_str(), b["count"].as_str(), b["price"].as_str()), (Some("ask"), Some("1.50"), Some("4.7000")));
+    }
+
+    #[test]
+    fn records_survive() {
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        assert!(all(&c).unwrap().is_empty());
+        assert!((paper_cash(&[Position { pnl: Some(-1.0), ..held(true) }]) - 9.0).abs() < 1e-9);
+    }
+}

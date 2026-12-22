@@ -81,6 +81,8 @@ pub struct Live {
     pub seeded: HashSet<String>,
     pub funding: HashMap<String, f64>,
     pub regimes: HashMap<String, Regime>,
+    /// Hourly candles by coin, oldest first.
+    pub hourly: HashMap<String, Vec<[f64; 6]>>,
     /// Robinhood's latest price by coin.
     pub broker: HashMap<String, (i64, f64)>,
     /// Coins to stream from Coinbase, and whether that list just changed.

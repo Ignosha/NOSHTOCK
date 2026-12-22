@@ -10,6 +10,8 @@ NOSHTOCK_DIR=/var/lib/noshtock
 KALSHI_KEY_ID=
 KALSHI_KEY_FILE=/etc/noshtock/kalshi.pem
 NOSHTOCK_LIVE=0
+# Real futures too. Needs Kalshi's approval for perpetual futures on your account.
+NOSHTOCK_FUTURES_LIVE=0
 # Dollars you hold on Robinhood. Bets are sized against that plus Kalshi.
 NOSHTOCK_OTHER_EQUITY=5
 # Coins you hold on Robinhood, for example BTC,ETH

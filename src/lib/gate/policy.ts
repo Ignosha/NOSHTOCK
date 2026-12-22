@@ -48,6 +48,8 @@ export interface Policy {
   cryptoPct: number; // most of equity in crypto, traded around the clock; 0 = off
   maxOrderPct: number; // the order cap follows equity at this share; 0 = the dollar cap stays fixed
   edges: boolean; // arbitrage, lag, tail, spread and incentive orders on Kalshi
+  futures: boolean; // trade Kalshi perpetual futures, on paper unless futuresLive
+  futuresLive: boolean; // send real futures orders with the person's own Kalshi key
   events: boolean; // predict event contracts, on paper unless eventsLive
   eventsLive: boolean; // send real Kalshi orders with the person's own key
   newsBuys: boolean; // buy on confirmed good news, through every other rule
@@ -94,6 +96,8 @@ export const DEFAULT_POLICY: Policy = {
   cryptoPct: 0,
   maxOrderPct: 0,
   edges: true,
+  futures: true,
+  futuresLive: false,
   events: true,
   eventsLive: false,
   newsBuys: false,

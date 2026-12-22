@@ -5,6 +5,7 @@
 pub mod arb_scanner;
 pub mod crypto_breakout;
 pub mod crypto_lag_sniper;
+pub mod futures;
 pub mod hot_path;
 pub mod liquidity_farmer;
 pub mod maker;
@@ -36,6 +37,9 @@ pub struct Config {
     pub live: bool,
     /// Spread capture, arbitrage, lag, tail and incentive orders are allowed.
     pub edges: bool,
+    /// Trade futures automatically, and whether with real money.
+    pub futures: bool,
+    pub futures_live: bool,
     pub other_equity: f64,
     pub held: Vec<String>,
     pub pairs: Vec<String>,
@@ -61,6 +65,7 @@ pub struct Engine {
     opps: RwLock<Vec<Opp>>,
     farms: RwLock<Vec<liquidity_farmer::Farm>>,
     notes: RwLock<BTreeMap<&'static str, String>>,
+    perps: RwLock<Vec<futures::Perp>>,
     /// Kalshi cash and when it was read, so a fast order does not wait for it.
     cash: RwLock<Option<(i64, f64)>>,
 }
@@ -100,6 +105,17 @@ impl Engine {
     pub fn desk<'a>(&self, db: &'a Path) -> Option<Desk<'a>> {
         let c = read(&self.cfg).clone();
         (c.active && c.edges && c.until > now()).then(|| Desk { db, live: c.live, keys: self.keys(), other_equity: c.other_equity, held: c.held })
+    }
+    /// None when automatic futures are off, otherwise whether they use real money.
+    pub fn futures_mode(&self) -> Option<bool> {
+        let c = read(&self.cfg);
+        (c.active && c.futures && c.until > now()).then_some(c.futures_live)
+    }
+    pub fn holds(&self, coin: &str) -> bool {
+        read(&self.cfg).held.iter().any(|h| h.trim_end_matches("-USD") == coin)
+    }
+    pub fn set_perps(&self, p: Vec<futures::Perp>) {
+        *write(&self.perps) = p;
     }
     pub fn cash(&self) -> Option<f64> {
         read(&self.cash).filter(|c| now_ms() - c.0 <= 3_000).map(|c| c.1)
@@ -210,7 +226,12 @@ async fn regimes(db: PathBuf) {
     loop {
         for c in BASE {
             let url = format!("https://api.exchange.coinbase.com/products/{c}-USD/candles?granularity=3600");
-            let state = get(&db, &url, 50).await.ok().map(|v| crypto::read_candles(&v)).filter(|b| b.last().is_some_and(|x| now() - x[0] as i64 <= 2 * 3600)).and_then(|b| regime::classify(&b));
+            let state = get(&db, &url, 50).await.ok().map(|v| crypto::read_candles(&v)).filter(|b| b.last().is_some_and(|x| now() - x[0] as i64 <= 2 * 3600));
+            match &state {
+                Some(b) => engine().live_mut().hourly.insert(c.into(), b.clone()),
+                None => engine().live_mut().hourly.remove(c),
+            };
+            let state = state.and_then(|b| regime::classify(&b));
             let before = {
                 let mut l = engine().live_mut();
                 let before = l.regimes.get(c).map(|r| r.kind);
@@ -314,6 +335,7 @@ pub fn start(db: PathBuf) -> Result<(), String> {
     host::spawn(tail_sniper::run(db.clone()));
     host::spawn(crypto_lag_sniper::run(db.clone()));
     host::spawn(hot_path::run(db.clone()));
+    host::spawn(futures::run(db.clone()));
     host::spawn(crypto_breakout::run(db));
     Ok(())
 }
@@ -396,11 +418,17 @@ pub struct Status {
     opportunities: Vec<Opp>,
     farms: Vec<liquidity_farmer::Farm>,
     shocks: Vec<String>,
+    perps: Vec<futures::Perp>,
+    futures: Vec<futures::Position>,
+    futures_paper: f64,
 }
 
 pub fn status(path: &Path) -> Result<Status, String> {
     let conn = db::open(path)?;
     let h = db::history(&conn, false)?;
+    let mut futures = futures::all(&conn)?;
+    let futures_paper = futures::paper_cash(&futures);
+    futures.truncate(30);
     let has_keys = engine().keys().is_some();
     let halted = halt_reason(has_keys);
     let at = now_ms();
@@ -441,6 +469,9 @@ pub fn status(path: &Path) -> Result<Status, String> {
         opportunities: read(&engine().opps).clone(),
         farms: read(&engine().farms).clone(),
         shocks,
+        perps: read(&engine().perps).clone(),
+        futures,
+        futures_paper,
     })
 }
 
@@ -465,6 +496,8 @@ mod tests {
         tokio::spawn(arb_scanner::run(db.clone()));
         tokio::spawn(crypto_lag_sniper::run(db.clone()));
         tokio::spawn(hot_path::run(db.clone()));
+        tokio::spawn(futures::run(db.clone()));
+        tokio::spawn(regimes(db.clone()));
         tokio::time::sleep(Duration::from_secs(75)).await;
         let mut bad = vec![];
         let mut check = |name: &str, ok: bool, detail: String| {
@@ -512,6 +545,29 @@ mod tests {
                 let p = spot.zip(variance).and_then(|(s, v)| crypto_lag_sniper::yes_chance(m, s, v / 60.0, m.close - now()));
                 println!("     15-minute model {p:?} against bid {:?} ask {:?}, {}s left, spot {spot:?} strike {:?}", m.yes_bid, m.yes_ask, m.close - now(), m.floor);
             }
+        }
+        match futures::markets(&db).await {
+            Ok(ms) => {
+                let btc = ms.iter().find(|m| futures::coin_of(&m.ticker) == Some("BTC"));
+                let spot = engine().live().price(COINBASE, "BTC").unwrap_or(0.0);
+                check("futures", btc.is_some_and(|m| (m.bid / m.unit / spot - 1.0).abs() < 0.01), format!("{} markets, spot {spot:.0}, {btc:?}", ms.len()));
+                println!("     others: {:?}", ms.iter().map(|m| m.ticker.as_str()).take(25).collect::<Vec<_>>());
+                if let Some(m) = btc {
+                    let bars = engine().live().hourly.get("BTC").cloned().unwrap_or_default();
+                    println!("     futures idea now: {:?}", futures::idea(&bars, 0.0026));
+                    let forced = futures::Idea { long: true, stop: 0.01, target: 0.03, why: "Test on paper" };
+                    match futures::open(&db, m, &forced, false, Some(5.0)).await {
+                        Ok(t) => {
+                            println!("     {t}");
+                            let id = futures::all(&db::open(&db).unwrap()).unwrap()[0].id.clone();
+                            let done = futures::close(&db, &id, "test").await;
+                            check("paper futures round trip", done.is_ok(), format!("{done:?}"));
+                        }
+                        Err(e) => check("paper futures round trip", false, e),
+                    }
+                }
+            }
+            Err(e) => check("futures", false, e),
         }
         let at = now();
         match kalshi::page(&db, &format!("limit=1000&mve_filter=exclude&min_close_ts={at}&max_close_ts={}", at + 86_400)).await {

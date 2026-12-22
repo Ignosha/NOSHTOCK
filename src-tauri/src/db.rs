@@ -11,6 +11,7 @@ pub fn open(path: &Path) -> Result<Connection, String> {
     // Readers never wait for a writer, and a write does not wait for the disk.
     db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;").map_err(|e| e.to_string())?;
     migrate(&db)?;
+    crate::engine::futures::migrate(&db)?;
     Ok(db)
 }
 

@@ -209,6 +209,11 @@ async fn call(keys: &Keys, method: Method, path: &str, body: Option<Value>) -> R
     serde_json::from_str(&text).map_err(|_| "Kalshi reply was not JSON".into())
 }
 
+/// A request to the futures side of the exchange.
+pub async fn margin(keys: &Keys, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
+    call(keys, if method == "POST" { Method::POST } else { Method::GET }, path, body).await
+}
+
 pub async fn balance(keys: &Keys) -> Result<f64, String> {
     let v = call(keys, Method::GET, "/portfolio/balance", None).await?;
     read_balance(&v).ok_or_else(|| "Kalshi balance not readable".into())

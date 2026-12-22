@@ -29,12 +29,20 @@ export async function cryptoReport(coin: string, expectedMove: number | null, br
 
 export interface Opportunity { at: number; kind: string; title: string; detail: string; status: string; audit: string[] }
 export interface Farm { ticker: string; target: number; reward: number; side: string; price: number; contracts: number; share: number; status: string }
+export interface Perp { ticker: string; title: string; bid: number; ask: number; leverage: number | null; open: boolean }
+export interface FuturesPosition {
+  id: string; ticker: string; live: boolean; long: boolean; contracts: number; entry: number; stop: number; target: number; fees: number; why: string;
+  opened: number; state: string; exit: number | null; pnl: number | null; closed: number | null; note: string;
+}
+export const futuresOpen = (ticker: string, long: boolean, dollars: number, live: boolean) => (need(), invoke<string>("futures_open", { ticker, long, dollars, live }));
+export const futuresClose = (id: string) => (need(), invoke<string>("futures_close", { id }));
 export interface EngineStatus {
   running: boolean; live: boolean; halted: string | null;
   feeds: { name: string; age_ms: number | null; latency_ms: number | null; note: string; primary: boolean }[];
   coins: { coin: string; price: number | null; regime: string | null; volatility: number | null; hurst: number | null; share: number | null; drift: number | null; lead: number | null }[];
   prices: Record<string, number>;
   slippage_robinhood: number | null; slippage_kalshi: number | null; speed_robinhood: number | null; speed_kalshi: number | null; brier: number | null; trust: number; resolved: number;
+  perps: Perp[]; futures: FuturesPosition[]; futures_paper: number;
   notes: Record<string, string>; opportunities: Opportunity[]; farms: Farm[]; shocks: string[];
 }
 export async function engineStatus(): Promise<EngineStatus> {
@@ -81,9 +89,10 @@ export async function syncEngine(running: boolean, account?: AccountView | null,
   const a = lastAccount?.venue === s.venue ? lastAccount : null;
   const active = running && s.autonomy === "autopilot" && !store.killSwitch() && a != null;
   const c = context(a);
-  await invoke("engine_config", { config: { active, live: c.live, edges: p.events && p.edges, otherEquity: c.otherEquity, held: c.held, pairs } });
+  await invoke("engine_config", { config: { active, live: c.live, edges: p.events && p.edges, futures: p.futures, futuresLive: liveDesk() && p.futuresLive, otherEquity: c.otherEquity, held: c.held, pairs } });
 }
 
+const liveDesk = () => { const s = store.settings(); return s.venue === "robinhood" && s.autonomy === "autopilot" && !store.killSwitch(); };
 const context = (a: AccountView | null) => ({ live: eventsLive(), otherEquity: a?.equity ?? 5, held: (a?.positions ?? []).filter((p) => p.instrument === "crypto").map((p) => p.symbol) });
 
 async function recorded(r: EventReport): Promise<EventReport> {

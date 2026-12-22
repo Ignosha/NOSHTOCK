@@ -23,6 +23,8 @@ const POLICY_FIELDS: { group: string; fields: Field[] }[] = [
       { k: "cryptoPct", label: "Crypto around the clock: most of the account", kind: "pct", help: "One coin at a time. Robinhood charges about 0.95% each way." },
       { k: "maxOrderPct", label: "Order cap as a share of the account (0 = fixed)", kind: "pct" },
       { k: "edges", label: "Arbitrage, lag, tail, spread and incentive orders", kind: "bool" },
+      { k: "futures", label: "Trade futures automatically (BTC, ETH, SOL, XRP)", kind: "bool" },
+      { k: "futuresLive", label: "Send real futures orders (needs Kalshi's futures approval)", kind: "bool" },
       { k: "events", label: "Predict event contracts", kind: "bool" },
       { k: "eventsLive", label: "Send real Kalshi orders (needs your key below)", kind: "bool" },
       { k: "newsBuys", label: "Buy on confirmed good news", kind: "bool", help: "Two publishers, a 1% rise and a LONG model reading, then every gate rule." },
