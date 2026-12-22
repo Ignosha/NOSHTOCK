@@ -14,6 +14,8 @@ export interface Settings {
   localModel: string;
   /** Free AI reviews every buy, and takes over the research if Claude fails. */
   localHelper: boolean;
+  /** If no AI answers, let the free rules take the cycle. */
+  rulesBackup: boolean;
   secContact: string;
   venue: Venue;
   autonomy: Autonomy;
@@ -37,6 +39,7 @@ export const DEFAULT_SETTINGS: Settings = {
   cliPath: "",
   localModel: "",
   localHelper: false,
+  rulesBackup: false,
   secContact: "",
   venue: "paper",
   autonomy: "propose",
@@ -109,6 +112,12 @@ export const store = {
     window.dispatchEvent(new Event("noshtock:policy"));
     return next;
   },
+  /** The person started Autopilot and has not stopped it, so it resumes when the app reopens. */
+  autopilotOn: (): boolean => localStorage.getItem("noshtock.autopilotOn") === "1",
+  setAutopilotOn: (on: boolean) => localStorage.setItem("noshtock.autopilotOn", on ? "1" : "0"),
+  /** The last Claude account test passed. */
+  claudeOk: (): boolean => localStorage.getItem("noshtock.claudeOk") === "1",
+  setClaudeOk: (on: boolean) => localStorage.setItem("noshtock.claudeOk", on ? "1" : "0"),
   killSwitch: (): boolean => localStorage.getItem(K.kill) === "1",
   setKillSwitch(on: boolean) {
     localStorage.setItem(K.kill, on ? "1" : "0");

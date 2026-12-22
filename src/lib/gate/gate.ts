@@ -62,6 +62,10 @@ export interface GateContext {
   brokerReview: { alerts: string[]; ok: boolean } | null;
   /** Severe recent news about this symbol, if the news guard found any. */
   badNews?: string | null;
+  /** Next earnings report, YYYY-MM-DD, when known. */
+  earnings?: string | null;
+  /** Inside the automatic buying hours; null when the hours are unknown. */
+  inWindow?: boolean | null;
   /** Other moonshots already open. */
   openMoonshots?: number;
 }
@@ -162,6 +166,14 @@ export function evaluateRules(intent: OrderIntent, ctx: GateContext, now = Date.
     r.push(rule("sleeve", "Growth core", sym, "core only", "NO-GO", "SPY is held by the growth core."));
   }
   if (opening && ctx.badNews) r.push(rule("news", "Bad news", "found", "none", intent.origin === "person" ? "HOLD" : "NO-GO", ctx.badNews));
+
+  if (opening && !core && intent.instrument !== "crypto" && p.earningsBlackoutDays > 0 && ctx.earnings) {
+    const days = Math.ceil((Date.parse(ctx.earnings) - now) / 86_400_000);
+    if (days <= p.earningsBlackoutDays)
+      r.push(rule("earnings", "Earnings soon", ctx.earnings, `> ${p.earningsBlackoutDays} days away`, intent.origin === "person" ? "HOLD" : "NO-GO", "A report can move the price sharply overnight, past any stop."));
+  }
+  if (opening && p.buyWindow && intent.instrument === "equity" && intent.origin !== "person" && ctx.inWindow === false)
+    r.push(rule("window", "Buying hours", "outside", "45 min after open to 15 min before close", "HOLD", "Spreads are widest near the open and close."));
 
   // 7–9. Portfolio limits (opening only)
   if (opening) {
@@ -307,6 +319,8 @@ export async function decide(intent: OrderIntent, ctx: GateContext, now = Date.n
     contract: ctx.contract ? { occ: ctx.contract.occ, bid: ctx.contract.bid, ask: ctx.contract.ask, oi: ctx.contract.openInterest } : null,
     brokerReview: ctx.brokerReview,
     badNews: ctx.badNews ?? null,
+    earnings: ctx.earnings ?? null,
+    inWindow: ctx.inWindow ?? null,
     openMoonshots: ctx.openMoonshots ?? 0,
     killSwitch: ctx.killSwitch,
   };

@@ -238,6 +238,13 @@ export class RobinhoodMcp {
   orders(account: string) {
     return this.call<any>("get_equity_orders", { account_number: account });
   }
+  /** Finished daily bars for up to 75 symbols at once. */
+  dailyBars(symbols: string[], start: string) {
+    return this.call<any>("get_equity_historicals", { symbols, start_time: start, interval: "day" });
+  }
+  earnings(symbol: string) {
+    return this.call<any>("get_earnings_results", { symbol });
+  }
   /** One order by id, in any state. */
   equityOrder(account: string, orderId: string) {
     return this.call<any>("get_equity_orders", { account_number: account, order_id: orderId });

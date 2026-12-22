@@ -62,8 +62,16 @@ describe("sleeves at the gate", () => {
   });
   it("keeps the core to SPY", () => {
     const calm = ctx({ signal: { composite: -20, stance: "AVOID", vol20: 0.2 } as any });
-    expect(bad(intent({ origin: "core", symbol: "SPY", quantity: 0.049 }), calm)).toEqual([]);
-    expect(bad(intent({ origin: "core", quantity: 0.049 }), calm)).toEqual(["sleeve"]);
+    expect(bad(intent({ origin: "core", symbol: "SPY", quantity: 0.029 }), calm)).toEqual([]);
+    expect(bad(intent({ origin: "core", quantity: 0.029 }), calm)).toEqual(["sleeve"]);
+  });
+  it("waits out earnings and the edges of the day", () => {
+    const soon = new Date(now + 2 * 86_400_000).toISOString().slice(0, 10);
+    const later = new Date(now + 20 * 86_400_000).toISOString().slice(0, 10);
+    expect(bad(intent({}), ctx({ earnings: soon }))).toEqual(["earnings"]);
+    expect(bad(intent({}), ctx({ earnings: later }))).toEqual([]);
+    expect(bad(intent({}), ctx({ inWindow: false }))).toEqual(["window"]);
+    expect(bad(intent({ origin: "exit-rule", side: "sell", quantity: 1 }), ctx({ inWindow: false, heldQuantity: 1, earnings: soon }))).toEqual([]);
   });
   it("refuses to buy into bad news", () => expect(bad(intent({}), ctx({ badNews: "x" }))).toEqual(["news"]));
 });

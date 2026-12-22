@@ -262,6 +262,12 @@ export default function App() {
     return () => { active = false; };
   }, [session, settings.venue]);
 
+  // Autopilot carries on after a restart, but only if the person left it running.
+  useEffect(() => {
+    if (!isDesktop() || !session || autopilot.running() || !store.autopilotOn()) return;
+    if (settings.autonomy === "autopilot" && (settings.venue === "paper" || (robinhood.state === "connected" && settings.rhAccount))) autopilot.start();
+  }, [session, settings.venue, settings.autonomy, settings.rhAccount, robinhood.state]);
+
   const pending = autopilot.queue().filter((q) => q.status === "pending").length;
   const page = useMemo(() => {
     switch (route.page) {

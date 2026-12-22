@@ -12,6 +12,9 @@ import { isCommonLike, loadUniverse, type Listing } from "../market/universe";
 import { advDollars } from "../quant/indicators";
 import { computeSignal } from "../quant/signals";
 import type { Bar } from "../market/types";
+import { bigGet, bigSet } from "../bigStore";
+import { rhBars, rhSymbol } from "../broker/rhData";
+import { robinhood } from "../broker/robinhood";
 
 export interface SweepRow {
   symbol: string;
@@ -44,13 +47,7 @@ const STATE_KEY = "noshtock.sweep.state";
 const CONCURRENCY = 4;
 const PAUSE_MS = 250;
 
-let rows: Record<string, SweepRow> = (() => {
-  try {
-    return JSON.parse(localStorage.getItem(ROWS_KEY) ?? "{}");
-  } catch {
-    return {};
-  }
-})();
+let rows: Record<string, SweepRow> = {};
 let state: SweepState = (() => {
   const base: SweepState = { running: false, cursor: 0, total: 0, passStartedAt: null, lastPassCompletedAt: null, errors: 0, source: "", message: "" };
   try {
@@ -67,14 +64,30 @@ function emit() {
 }
 function persist() {
   try {
-    localStorage.setItem(ROWS_KEY, JSON.stringify(rows));
+    localStorage.removeItem(ROWS_KEY); // moved: a full market does not fit there
   } catch {
-    /* storage full: keep in memory */
+    /* no storage */
   }
+  bigSet(ROWS_KEY, rows).catch(() => undefined);
   localStorage.setItem(STATE_KEY, JSON.stringify(state));
 }
 
+/** Earlier readings, loaded once. Anything scored since launch wins. */
+const loaded = bigGet<Record<string, SweepRow>>(ROWS_KEY).then((old) => {
+  if (old) rows = { ...old, ...rows };
+  emit();
+}, () => undefined);
+
+const BATCH = 25;
+/** Robinhood answers for many stocks at once, so a full pass takes minutes instead of an hour. */
+async function fromRobinhood(symbols: string[]): Promise<Map<string, Bar[]>> {
+  if (robinhood.state !== "connected") return new Map();
+  const start = new Date(Date.now() - 400 * 86_400_000).toISOString().slice(0, 10);
+  return robinhood.dailyBars(symbols.map(rhSymbol), start).then(rhBars, () => new Map());
+}
+
 export const sweep = {
+  loaded: () => loaded,
   state: () => state,
   rows: () => Object.values(rows),
   row: (s: string) => rows[s] ?? null,
@@ -115,23 +128,34 @@ export const sweep = {
     state.message = `Sweeping ${listings.length.toLocaleString()} symbols`;
     emit();
 
+    let slow = false;
+    let saved = state.cursor;
     while (state.cursor < listings.length && !stopRequested) {
-      const batch = listings.slice(state.cursor, state.cursor + CONCURRENCY);
+      const fast = robinhood.state === "connected" && !slow;
+      const batch = listings.slice(state.cursor, state.cursor + (fast ? BATCH : CONCURRENCY));
+      const many = fast ? await fromRobinhood(batch.map((l) => l.symbol)) : null;
+      if (many && !many.size) {
+        // Refused or unreachable: use Yahoo for this pass, one stock at a time.
+        slow = true;
+        continue;
+      }
       await Promise.all(
         batch.map(async (l) => {
           try {
-            const d = await getDaily(l.symbol, "1y");
-            const bars = d.bars;
+            if (many && !many.has(rhSymbol(l.symbol))) return;
+            const d = many ? null : await getDaily(l.symbol, "1y");
+            const bars = d?.bars ?? many!.get(rhSymbol(l.symbol))!;
             if (bars.length < 30) return;
+            const price = d?.quote.price ?? bars.at(-1)!.c;
             const sig = computeSignal(l.symbol, bars, bench);
-            const prev = bars.at(-2)?.c ?? d.quote.prevClose;
+            const prev = bars.at(-2)!.c;
             rows[l.symbol] = {
               symbol: l.symbol,
               name: l.name,
               exchange: l.exchange,
               etf: l.etf,
-              price: d.quote.price,
-              changePct: prev ? d.quote.price / prev - 1 : 0,
+              price,
+              changePct: prev ? price / prev - 1 : 0,
               composite: sig.composite,
               stance: sig.stance,
               advDollars: advDollars(bars, 20),
@@ -145,7 +169,8 @@ export const sweep = {
         }),
       );
       state.cursor += batch.length;
-      if (state.cursor % 40 === 0) {
+      if (state.cursor - saved >= 200) {
+        saved = state.cursor;
         persist();
         emit();
       }

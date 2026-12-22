@@ -47,6 +47,8 @@ export interface Policy {
   moonshotPct: number; // most of equity in one high-risk stock; 0 = off
   newsBuys: boolean; // buy on confirmed good news, through every other rule
   maxPortfolioRiskPct: number; // loss if every stop is hit at once; excludes the core
+  earningsBlackoutDays: number; // no new buys this close to an earnings report; 0 = off
+  buyWindow: boolean; // automatic stock buys only away from the open and close
   newsGuard: boolean; // sell on severe confirmed news or an abnormal fall
 }
 
@@ -86,22 +88,25 @@ export const DEFAULT_POLICY: Policy = {
   moonshotPct: 0,
   newsBuys: false,
   maxPortfolioRiskPct: 0.06,
+  earningsBlackoutDays: 3,
+  buyWindow: true,
   newsGuard: true,
 };
 
 /**
  * Limits that let a very small account (about $5 to $100) reach Robinhood's $1
  * order minimum. They are looser in percentage terms because the dollars are
- * tiny: on $10, about $5 in SPY, up to $2 in one moonshot, $2.50 in any other
- * position, and new buys stop after a $1 loss in a day.
+ * tiny: on $10, about $5 in SPY, up to $2 in one moonshot, $2.50 in one other
+ * position, $3 at most per order, and new buys stop after a $1 loss in a day.
  */
 export const SMALL_ACCOUNT_LIMITS: Partial<Policy> = {
   maxPositionPct: 0.25,
-  maxOrderNotional: 5,
+  maxOrderNotional: 3,
+  maxSpreadBps: 15,
   riskPerTradePct: 0.02,
   maxTradesPerDay: 4,
   maxDailyLossPct: 0.1,
-  maxOpenPositions: 4,
+  maxOpenPositions: 3,
   corePct: 0.5,
   moonshotPct: 0.2,
   newsBuys: true,

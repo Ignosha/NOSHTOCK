@@ -26,6 +26,8 @@ import { atr as atrOf } from "../quant/indicators";
 import { exitReason } from "../quant/exits";
 import { fitQuantity, largestOrder, MIN_FRACTIONAL_ORDER_USD } from "../quant/fit";
 import { blocks, checkNews } from "./newsGuard";
+import { insidersFirst } from "./insiders";
+import { inBuyWindow, regime } from "./marketState";
 import { CORE_SYMBOL, marks } from "./sleeves";
 import { computeSignal, sizePosition } from "../quant/signals";
 import { nativeLedger } from "../native";
@@ -198,6 +200,11 @@ async function corePass(acct: AccountView, policy: Policy) {
 async function moonshotPass(acct: AccountView, policy: Policy) {
   const scope = store.accountScope(store.settings());
   if (!(policy.moonshotPct > 0) || !acct.equity || marks.moonshots(scope).length) return;
+  const mood = await regime();
+  if (mood.cautious) {
+    say("info", `Moonshots are paused: ${mood.why}.`);
+    return;
+  }
   const held = new Set(acct.positions.map((p) => p.symbol));
   const pick = sweep.moonshots(20).find((r) => !held.has(r.symbol) && !blocks()[r.symbol]);
   if (!pick) {
@@ -214,7 +221,7 @@ function ensureSweep() {
   const st = sweep.state();
   const stale = !st.lastPassCompletedAt || Date.now() - st.lastPassCompletedAt > 12 * 3600_000;
   if ((store.policy().moonshotPct > 0 || s.universe === "market") && stale && !st.running) {
-    say("info", "Scanning the whole market in the background (about an hour).");
+    say("info", "Scanning the whole market in the background (10 to 60 minutes).");
     sweep.start(s.secContact, { etfs: s.sweepEtfs }).catch((e) => say("warn", `Market scan: ${(e as Error).message}`));
   }
 }
@@ -291,7 +298,7 @@ async function proposalToIntent(pr: Proposal, acct: AccountView, policy: Policy,
   if (!dossierSizing) return null;
   const q = await getQuote(pr.symbol);
   const crypto = /-USD$/.test(pr.symbol);
-  const quantity = fitQuantity({ quantity: dossierSizing.shares, price: q.price, equity, buyingPower: spendable(acct), policy, crypto, risk: { room: await riskRoom(acct, policy), perUnit: q.price - dossierSizing.stop } });
+  const quantity = fitQuantity({ quantity: dossierSizing.shares * ((await regime()).cautious ? 0.5 : 1), price: q.price, equity, buyingPower: spendable(acct), policy, crypto, risk: { room: await riskRoom(acct, policy), perUnit: q.price - dossierSizing.stop } });
   if (quantity <= 0) return null;
   return {
     intent: {
@@ -316,6 +323,8 @@ async function proposalToIntent(pr: Proposal, acct: AccountView, policy: Policy,
  * rates LONG, through the same sizing, gate and autonomy as everything else.
  */
 async function rulesCycle(symbols: string[], acct: AccountView, policy: Policy, why = "Free rules") {
+  const mood = await regime();
+  if (mood.cautious) say("info", `Half-size buys: ${mood.why}.`);
   let room = await riskRoom(acct, policy);
   const bench = await getDaily("SPY", "2y").then((d) => d.bars, () => undefined);
   let cash = spendable(acct);
@@ -332,7 +341,7 @@ async function rulesCycle(symbols: string[], acct: AccountView, policy: Policy, 
       const sized = sig.atr && acct.equity
         ? sizePosition({ ...policy, equity: acct.equity, price: q.price, atr: sig.atr, fractional: policy.allowFractional || crypto, unit: crypto ? 1e8 : 1e6 })
         : null;
-      const quantity = sized ? fitQuantity({ quantity: sized.shares, price: q.price, equity: acct.equity, buyingPower: cash, policy, crypto, risk: { room, perUnit: q.price - sized.stop } }) : 0;
+      const quantity = sized ? fitQuantity({ quantity: sized.shares * (mood.cautious ? 0.5 : 1), price: q.price, equity: acct.equity, buyingPower: cash, policy, crypto, risk: { room, perUnit: q.price - sized.stop } }) : 0;
       if (!sized || quantity <= 0) {
         say("warn", `${symbol}: could not size an order (equity, buying power or the account risk budget is missing or used up).`);
         continue;
@@ -452,6 +461,13 @@ export async function runCycle(): Promise<void> {
     }
     const held = new Set(acct.positions.map((p) => p.symbol));
     if (policy.corePct > 0) held.add(CORE_SYMBOL);
+    // Outside buying hours there is nothing to research except crypto, and no reason to spend AI usage.
+    const crypto = s.universe === "watchlist" ? s.watchlist.filter((x) => /-USD$/.test(x) && !held.has(x)) : [];
+    if (policy.buyWindow && !(await getQuote("SPY").then((q) => inBuyWindow(q), () => false))) {
+      say("info", crypto.length ? "Outside stock buying hours: checking crypto only." : "Outside stock buying hours (45 min after the open to 15 min before the close). Exits are still checked.");
+      if (crypto.length) await rulesCycle(crypto, acct, policy);
+      return;
+    }
     if (s.driver === "noshx" && s.engine !== "local") {
       const before = queue.length;
       try {
@@ -459,12 +475,12 @@ export async function runCycle(): Promise<void> {
         return;
       } catch (e) {
         // Never run a second analyst over a cycle that already proposed something.
-        if (!s.localHelper || queue.length !== before) throw e;
+        if (!(s.localHelper || s.rulesBackup) || queue.length !== before) throw e;
         say("warn", `Claude is unavailable (${(e as Error).message}). The free AI is taking this cycle.`);
         s = { ...s, engine: "local" };
       }
     }
-    const symbols = await candidateSymbols(held);
+    const symbols = await insidersFirst(await candidateSymbols(held), s.secContact, (x, n) => say("info", `${x}: ${n} insiders bought in the last 30 days.`));
     if (!symbols.length) {
       say("info", "No candidate clears the quant bar this cycle.");
       return;
@@ -495,7 +511,15 @@ export async function runCycle(): Promise<void> {
       if (!s.localHelper || s.engine === "local") throw e;
       say("warn", `Claude is unavailable (${(e as Error).message}). The free AI is taking this cycle.`);
       return research(dossiers.map(forAnalyst), told, { ...s, engine: "local" });
+    }).catch((e) => {
+      if (!s.rulesBackup) throw e;
+      say("warn", `No AI answered (${(e as Error).message}). The free rules are taking this cycle.`);
+      return null;
     });
+    if (!res) {
+      await rulesCycle(symbols, acct, policy);
+      return;
+    }
     lastMemo = res.memo;
     await nativeLedger.append({ kind: "research", engine: res.engine, model: res.model, symbols, proposals: res.proposals, usage: res.usage ?? null });
     say("info", `${res.engine}: ${res.proposals.proposals.map((p) => `${p.symbol} ${p.action} (${p.conviction})`).join(" · ")}`);
@@ -585,6 +609,7 @@ export const autopilot = {
   },
   start() {
     if (timer) return;
+    store.setAutopilotOn(true);
     const minutes = Math.max(5, store.settings().cycleMinutes);
     timer = setInterval(runCycle, minutes * 60_000);
     guard = setInterval(guardPass, 5 * 60_000);
@@ -592,6 +617,7 @@ export const autopilot = {
     runCycle();
   },
   stop() {
+    store.setAutopilotOn(false);
     if (timer) clearInterval(timer);
     if (guard) clearInterval(guard);
     guard = null;

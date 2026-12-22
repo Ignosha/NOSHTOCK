@@ -21,6 +21,8 @@ const POLICY_FIELDS: { group: string; fields: Field[] }[] = [
       { k: "moonshotPct", label: "Moonshot: most in one high-risk stock", kind: "pct", help: "0 turns moonshots off. Expect to lose most of this money most of the time." },
       { k: "newsBuys", label: "Buy on confirmed good news", kind: "bool", help: "Two publishers, a 1% rise and a LONG model reading, then every gate rule." },
       { k: "maxPortfolioRiskPct", label: "Most the account can lose if every stop hits", kind: "pct", help: "Shared by all positions except the growth core. Prices can gap past stops." },
+      { k: "earningsBlackoutDays", label: "No buys this many days before earnings", kind: "num" },
+      { k: "buyWindow", label: "Buy stocks only away from the open and close", kind: "bool" },
       { k: "newsGuard", label: "Sell on severe news or a crash", kind: "bool" },
     ],
   },
@@ -115,7 +117,7 @@ function PolicyEditor() {
       <div className="row" style={{ marginTop: 16 }}>
         <button className="btn primary" onClick={() => { const n = store.savePolicy(p); setP(n); setSaved(`Saved as v${n.version}`); }}>Save policy</button>
         <button className="btn ghost" onClick={() => setP({ ...DEFAULT_POLICY, version: p.version })}>Reset to defaults</button>
-        <button className="btn ghost" onClick={() => { setP({ ...p, ...SMALL_ACCOUNT_LIMITS }); setSaved("Small-account limits loaded: 50% held in SPY, up to 20% in one moonshot, up to 25% in any other stock, $5 per order, and new buys stop after a 10% down day. Review, then Save policy."); }}>Load small-account limits</button>
+        <button className="btn ghost" onClick={() => { setP({ ...p, ...SMALL_ACCOUNT_LIMITS }); setSaved("Small-account limits loaded: 50% held in SPY, up to 20% in one moonshot, up to 25% in one other stock, $3 per order, and new buys stop after a 10% down day. Review, then Save policy."); }}>Load small-account limits</button>
         <span className="faint">{saved}{p.allowOptions && "  ·  options enabled"}</span>
       </div>
     </Section>
@@ -237,6 +239,7 @@ function ClaudeCheck({ path }: { path: string }) {
       setState("Checking…");
       try {
         const env = JSON.parse(await claudeCli("Reply with the word OK.", path || undefined));
+        store.setClaudeOk(!env.is_error);
         setState(env.is_error ? explainClaude(new Error(String(env.result ?? "Claude Code reported an error"))).message : "✓ Connected to your Claude account");
       } catch (e) { setState(explainClaude(e).message); }
     }}>Test my Claude account</button>

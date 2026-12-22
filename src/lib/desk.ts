@@ -14,7 +14,9 @@ import { getDaily, getQuote, sessionOpen } from "./market/yahoo";
 import { nativeLedger, notify } from "./native";
 import { computeSignal, type Signal } from "./quant/signals";
 import { blocks, checkNews } from "./agent/newsGuard";
+import { inBuyWindow } from "./agent/marketState";
 import { marks } from "./agent/sleeves";
+import { nextEarnings, rhSymbol } from "./broker/rhData";
 import { readLiquidity } from "./quant/liquidity";
 import { paper } from "./broker/paper";
 import { confirmFill } from "./broker/fills";
@@ -237,6 +239,11 @@ export async function prepare(intent: OrderIntent): Promise<PreparedOrder> {
       })
     : null;
 
+  let earnings: string | null = null;
+  if (policy.earningsBlackoutDays > 0 && intent.side === "buy" && intent.instrument !== "crypto" && intent.origin !== "core" && robinhood.state === "connected") {
+    // Funds have no report, and an unread date is recorded as unknown rather than guessed.
+    earnings = await robinhood.earnings(rhSymbol(intent.symbol)).then((r) => nextEarnings(r, new Date().toISOString().slice(0, 10)), () => null);
+  }
   let badNews: string | null = null;
   if (policy.newsGuard && intent.side === "buy" && intent.instrument === "equity" && intent.origin !== "core") {
     // Headlines that cannot be read are not bad news; every other rule still applies.
@@ -261,6 +268,8 @@ export async function prepare(intent: OrderIntent): Promise<PreparedOrder> {
     contract,
     brokerReview,
     badNews,
+    earnings,
+    inWindow: quote && quote.regularOpen != null ? inBuyWindow(quote) : null,
     openMoonshots: marks.moonshots(scope).filter((x) => x !== intent.symbol.toUpperCase()).length,
   };
   if (quote && intent.instrument !== "option" && intent.orderType === "market") intent.estPrice = quote.price;

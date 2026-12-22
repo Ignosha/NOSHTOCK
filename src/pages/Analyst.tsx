@@ -6,7 +6,9 @@ import { RuleTable, Seg, Stamp, fmt, useAsync, useTick } from "../components/ui"
 import { autopilot, policySummary, runCycle } from "../lib/agent/autopilot";
 import { readiness } from "../lib/agent/readiness";
 import { tradableProducts } from "../lib/broker/products";
-import { robinhood } from "../lib/broker/robinhood";
+import { rhPortfolio, robinhood } from "../lib/broker/robinhood";
+import { freeModels, isOpenCode } from "../lib/agent/local";
+import { SMALL_ACCOUNT_LIMITS } from "../lib/gate/policy";
 import { readAccount } from "../lib/desk";
 import { sweep } from "../lib/agent/sweep";
 import { blocks, unblock } from "../lib/agent/newsGuard";
@@ -49,12 +51,59 @@ function WillItTrade({ s }: { s: ReturnType<typeof store.settings> }) {
   );
 }
 
+/** One confirmed step from set-up to running. It never starts live trading without the person pressing the second button. */
+function RunEverything({ s, save }: { s: ReturnType<typeof store.settings>; save: (p: Partial<ReturnType<typeof store.settings>>) => void }) {
+  const [step, setStep] = useState<"idle" | "confirm" | "starting">("idle");
+  const [err, setErr] = useState("");
+  const on = autopilot.running() && s.autonomy === "autopilot";
+  const live = robinhood.state === "connected" && !!s.rhAccount;
+  async function go() {
+    setStep("starting");
+    setErr("");
+    try {
+      const claude = store.claudeOk();
+      const free = (await freeModels().catch(() => null))?.models.find(isOpenCode) ?? "";
+      const next = { ...store.settings(), venue: live ? "robinhood" as const : "paper" as const, autonomy: "autopilot" as const, rulesBackup: true, localModel: free || s.localModel, localHelper: !!free,
+        ...(claude ? { engine: "cli" as const, driver: "noshx" as const } : free ? { engine: "local" as const, driver: "pipeline" as const } : { driver: "rules" as const }) };
+      if (live) {
+        const equity = (rhPortfolio(await robinhood.portfolio(s.rhAccount)).total);
+        if (equity == null) throw new Error("Could not read your Robinhood balance. Nothing was started.");
+        if (equity <= 200) store.savePolicy({ ...store.policy(), ...SMALL_ACCOUNT_LIMITS });
+      }
+      save(next);
+      autopilot.stop();
+      autopilot.start();
+      setStep("idle");
+    } catch (e) {
+      setErr((e as Error).message);
+      setStep("idle");
+    }
+  }
+  return (
+    <section className="panel stack">
+      <h3>{on ? "Running by itself" : "Run everything automatically"}</h3>
+      <p className="muted" style={{ margin: 0 }}>{on ? `Trading on ${s.venue === "robinhood" ? "Robinhood with real money" : "paper"}. It starts again by itself when you reopen the app.` : "Sets safe limits for your balance, picks a working AI, starts Autopilot, and resumes whenever the app opens."}</p>
+      {err && <div className="note">{err}</div>}
+      {on ? <div className="row"><button className="btn danger" onClick={() => { autopilot.stop(); save({ autonomy: "observe" }); }}>Stop everything</button></div>
+        : step === "idle" ? <div className="row"><button className="btn primary" onClick={() => setStep("confirm")}>Run everything automatically</button></div>
+        : <div className="note stack">
+            <div>{live ? <>This trades <b>real money</b> in Robinhood ••••{s.rhAccount.slice(-4)} without asking you first. You could lose all of it. Balances of $200 or less get the small-account limits, including one high-risk moonshot.</> : "Robinhood is not connected, so this runs on paper money."}</div>
+            <div className="row">
+              <button className={live ? "btn danger" : "btn primary"} disabled={step === "starting"} onClick={go}>{step === "starting" ? "Starting…" : live ? "Start with real money" : "Start on paper"}</button>
+              <button className="btn ghost" onClick={() => setStep("idle")}>Cancel</button>
+            </div>
+          </div>}
+      <span className="faint">Your Mac must stay awake with the app open. To open it at login, add NOSHTOCK in System Settings → General → Login Items.</span>
+    </section>
+  );
+}
+
 export default function Analyst({ go }: { go: Nav }) {
   const sub = useCallback((f: () => void) => autopilot.onChange(f) as () => void, []);
   useTick(sub);
   const [s, setS] = useState(store.settings());
   const save = (patch: Partial<typeof s>) => {
-    const next = { ...s, ...patch };
+    const next = { ...store.settings(), ...patch };
     setS(next);
     store.saveSettings(next);
   };
@@ -78,6 +127,7 @@ export default function Analyst({ go }: { go: Nav }) {
         <p className="page-sub">Nosh X researches the strongest names the quant model finds across the whole market, proposes trades with a thesis and sources, and the gate decides. It learns from its measured track record each cycle, and never holds the order tools.</p>
       </div>
 
+      <RunEverything s={s} save={save} />
       <WillItTrade s={s} />
 
       <section className="panel stack">
