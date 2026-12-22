@@ -80,7 +80,12 @@ export async function oauthListen(): Promise<{ callback: Promise<OAuthCallback> 
     unlisten();
     resolve(e.payload);
   });
-  await invoke<string>("oauth_listen");
+  try {
+    await invoke<string>("oauth_listen");
+  } catch (error) {
+    unlisten();
+    throw error;
+  }
   return { callback: result };
 }
 
