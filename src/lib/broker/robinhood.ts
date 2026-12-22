@@ -377,6 +377,20 @@ export function reviewAlerts(reply: any): string[] {
   return Object.keys(checks).length ? [String(checks.alert_type ?? "ALERT") + ": " + JSON.stringify(checks).slice(0, 240)] : [];
 }
 
+/** preview_crypto_order has no order_checks: a clean preview echoes the exact order it would create. */
+export function cryptoPreviewAlerts(reply: any, want: { symbol: string; side: string; type: string }): string[] {
+  const d = rhData(reply);
+  if (!d || reply?.isError || reply?.error || d.error) return ["Broker did not approve this preview"];
+  const o = d.order;
+  if (!o || typeof o !== "object") return ["Missing crypto order preview"];
+  if (String(o.currency_code ?? "").toUpperCase() !== want.symbol.toUpperCase().replace(/-USD$/, "") || o.side !== want.side || o.type !== want.type)
+    return ["The crypto preview does not match this order"];
+  if (o.state !== "new" || !(Number(o.quantity) > 0)) return ["Crypto preview state: " + String(o.state ?? "unknown")];
+  const issues: string[] = [];
+  for (const key of ["alerts", "warnings", "errors"]) for (const a of listOf(d[key], [])) issues.push(String(a?.message ?? a));
+  return issues;
+}
+
 export interface RhAccount {
   account_number: string;
   rhs_account_number: string;

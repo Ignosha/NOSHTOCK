@@ -1,0 +1,53 @@
+/**
+ * What each live position is for, and its high since the desk first saw it.
+ * Robinhood stores neither, and both change when the desk should sell.
+ */
+import type { Policy } from "../gate/policy";
+
+export const CORE_SYMBOL = "SPY";
+export type Sleeve = "core" | "moonshot" | "active";
+interface Mark {
+  sleeve: Sleeve;
+  high: number;
+  at: number;
+}
+const KEY = "noshtock.positionMarks";
+const id = (scope: string, symbol: string) => `${scope}|${symbol.toUpperCase()}`;
+
+function all(): Record<string, Mark> {
+  try {
+    return JSON.parse(localStorage.getItem(KEY) ?? "{}");
+  } catch {
+    return {};
+  }
+}
+const save = (m: Record<string, Mark>) => localStorage.setItem(KEY, JSON.stringify(m));
+
+export const marks = {
+  bought(scope: string, symbol: string, sleeve: Sleeve, price: number) {
+    const m = all();
+    const old = m[id(scope, symbol)];
+    save({ ...m, [id(scope, symbol)]: { sleeve, high: Math.max(price, old?.high ?? 0), at: Date.now() } });
+  },
+  /** Highest price seen while held. Highs from before the purchase never count. */
+  high(scope: string, symbol: string, price: number, avgCost: number): number {
+    const m = all();
+    const old = m[id(scope, symbol)];
+    const high = Math.max(price, avgCost, old?.high ?? 0);
+    if (!old || high > old.high) save({ ...m, [id(scope, symbol)]: { sleeve: old?.sleeve ?? "active", at: old?.at ?? Date.now(), high } });
+    return high;
+  },
+  sleeve(scope: string, symbol: string, policy: Policy): Sleeve {
+    if (symbol.toUpperCase() === CORE_SYMBOL && policy.corePct > 0) return "core";
+    const s = all()[id(scope, symbol)]?.sleeve;
+    return s === "moonshot" ? "moonshot" : "active";
+  },
+  /** Forget positions that are gone. A fresh buy gets time to show up first. */
+  keep(scope: string, held: string[], now = Date.now()) {
+    const live = new Set(held.map((s) => id(scope, s)));
+    save(Object.fromEntries(Object.entries(all()).filter(([k, v]) => !k.startsWith(`${scope}|`) || live.has(k) || now - v.at < 15 * 60_000)));
+  },
+  moonshots(scope: string): string[] {
+    return Object.entries(all()).filter(([k, v]) => k.startsWith(`${scope}|`) && v.sleeve === "moonshot").map(([k]) => k.slice(scope.length + 1));
+  },
+};

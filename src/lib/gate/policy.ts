@@ -42,6 +42,10 @@ export interface Policy {
   allowFractional: boolean;
   denylist: string[];
   allowlist: string[]; // empty = any symbol
+  // growth plan
+  corePct: number; // of equity held in SPY through ups and downs; 0 = off
+  moonshotPct: number; // most of equity in one high-risk stock; 0 = off
+  newsGuard: boolean; // sell on severe confirmed news or an abnormal fall
 }
 
 export const DEFAULT_POLICY: Policy = {
@@ -76,12 +80,16 @@ export const DEFAULT_POLICY: Policy = {
   allowFractional: true,
   denylist: [],
   allowlist: [],
+  corePct: 0,
+  moonshotPct: 0,
+  newsGuard: true,
 };
 
 /**
  * Limits that let a very small account (about $5 to $100) reach Robinhood's $1
  * order minimum. They are looser in percentage terms because the dollars are
- * tiny: on $10, about $2.50 a position and new buys stop after a $1 day.
+ * tiny: on $10, about $5 in SPY, up to $2 in one moonshot, $2.50 in any other
+ * position, and new buys stop after a $1 loss in a day.
  */
 export const SMALL_ACCOUNT_LIMITS: Partial<Policy> = {
   maxPositionPct: 0.25,
@@ -89,7 +97,10 @@ export const SMALL_ACCOUNT_LIMITS: Partial<Policy> = {
   riskPerTradePct: 0.02,
   maxTradesPerDay: 4,
   maxDailyLossPct: 0.1,
-  maxOpenPositions: 3,
+  maxOpenPositions: 4,
+  corePct: 0.5,
+  moonshotPct: 0.2,
+  newsGuard: true,
   allowFractional: true,
   allowOptions: false,
   allowShort: false,

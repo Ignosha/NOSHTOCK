@@ -15,6 +15,14 @@ type Field = { k: keyof Policy; label: string; kind: "pct" | "usd" | "num" | "bo
 
 const POLICY_FIELDS: { group: string; fields: Field[] }[] = [
   {
+    group: "Growth plan",
+    fields: [
+      { k: "corePct", label: "Growth core: hold in SPY", kind: "pct", help: "Bought and held through falls. The desk never sells it." },
+      { k: "moonshotPct", label: "Moonshot: most in one high-risk stock", kind: "pct", help: "0 turns moonshots off. Expect to lose most of this money most of the time." },
+      { k: "newsGuard", label: "Sell on severe news or a crash", kind: "bool" },
+    ],
+  },
+  {
     group: "Portfolio limits",
     fields: [
       { k: "maxPositionPct", label: "Max position weight", kind: "pct" },
@@ -105,7 +113,7 @@ function PolicyEditor() {
       <div className="row" style={{ marginTop: 16 }}>
         <button className="btn primary" onClick={() => { const n = store.savePolicy(p); setP(n); setSaved(`Saved as v${n.version}`); }}>Save policy</button>
         <button className="btn ghost" onClick={() => setP({ ...DEFAULT_POLICY, version: p.version })}>Reset to defaults</button>
-        <button className="btn ghost" onClick={() => { setP({ ...p, ...SMALL_ACCOUNT_LIMITS }); setSaved("Small-account limits loaded: up to 25% per position, $5 per order, and new buys stop after a 10% down day. Review, then Save policy."); }}>Load small-account limits</button>
+        <button className="btn ghost" onClick={() => { setP({ ...p, ...SMALL_ACCOUNT_LIMITS }); setSaved("Small-account limits loaded: 50% held in SPY, up to 20% in one moonshot, up to 25% in any other stock, $5 per order, and new buys stop after a 10% down day. Review, then Save policy."); }}>Load small-account limits</button>
         <span className="faint">{saved}{p.allowOptions && "  ·  options enabled"}</span>
       </div>
     </Section>

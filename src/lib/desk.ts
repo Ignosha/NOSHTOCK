@@ -13,9 +13,12 @@ import { getChain, type OptionContract } from "./market/cboe";
 import { getDaily, getQuote, sessionOpen } from "./market/yahoo";
 import { nativeLedger, notify } from "./native";
 import { computeSignal, type Signal } from "./quant/signals";
+import { blocks, checkNews } from "./agent/newsGuard";
+import { marks } from "./agent/sleeves";
 import { readLiquidity } from "./quant/liquidity";
 import { paper } from "./broker/paper";
 import {
+  cryptoPreviewAlerts,
   rhAccounts,
   rhPairs,
   rhBook,
@@ -192,7 +195,7 @@ export async function prepare(intent: OrderIntent): Promise<PreparedOrder> {
           const pairs = rhPairs(await robinhood.currencyPairs());
           if (!pairs.includes(intent.symbol)) throw new Error("Robinhood pair unavailable");
           const r = await robinhood.previewCrypto(cryptoArgs(intent, s.rhRhsAccount));
-          const alerts = reviewAlerts(r);
+          const alerts = cryptoPreviewAlerts(r, { symbol: intent.symbol, side: intent.side, type: intent.orderType });
           brokerReview = { alerts, ok: alerts.length === 0 };
         } else if (intent.instrument === "equity") {
           const r = await robinhood.reviewEquity(equityArgs(intent, s.rhAccount));
@@ -233,6 +236,13 @@ export async function prepare(intent: OrderIntent): Promise<PreparedOrder> {
       })
     : null;
 
+  let badNews: string | null = null;
+  if (policy.newsGuard && intent.side === "buy" && intent.instrument === "equity" && intent.origin !== "core") {
+    // Headlines that cannot be read are not bad news; every other rule still applies.
+    await checkNews(intent.symbol, quote?.changePct ?? 0).catch(() => undefined);
+    badNews = blocks()[intent.symbol.toUpperCase()]?.reason ?? null;
+  }
+
   const ctx: GateContext = {
     policy,
     killSwitch: store.killSwitch(),
@@ -249,6 +259,8 @@ export async function prepare(intent: OrderIntent): Promise<PreparedOrder> {
     liquidity,
     contract,
     brokerReview,
+    badNews,
+    openMoonshots: marks.moonshots(scope).filter((x) => x !== intent.symbol.toUpperCase()).length,
   };
   if (quote && intent.instrument !== "option" && intent.orderType === "market") intent.estPrice = quote.price;
   if (contract && intent.instrument === "option" && intent.limitPrice == null) intent.limitPrice = Number(((contract.bid + contract.ask) / 2).toFixed(2));
@@ -378,6 +390,7 @@ export async function execute(p: PreparedOrder, opts: { override: boolean; by: "
     result,
   });
   if (result.ok) {
+    if (i.side === "buy" && i.instrument !== "option") marks.bought(scope, i.symbol, i.origin === "core" || i.origin === "moonshot" ? i.origin : "active", (d.inputs.quote as any)?.price ?? i.estPrice);
     const day = store.day(scope);
     day.trades += 1;
     store.saveDay(scope, day);

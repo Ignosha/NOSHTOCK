@@ -13,6 +13,7 @@ import type { Signal } from "../quant/signals";
 import type { OptionContract } from "../market/cboe";
 import { daysToExpiry } from "../market/cboe";
 import { MIN_FRACTIONAL_ORDER_USD } from "../quant/fit";
+import { CORE_SYMBOL } from "../agent/sleeves";
 import { canonical, sha256Hex, type Policy, policyHash } from "./policy";
 
 export type Verdict = "GO" | "HOLD" | "NO-GO";
@@ -29,7 +30,7 @@ export interface RuleResult {
 export interface OrderIntent {
   id: string;
   createdAt: number;
-  origin: "analyst" | "person" | "exit-rule" | "rules";
+  origin: "analyst" | "person" | "exit-rule" | "rules" | "core" | "moonshot";
   venue: "paper" | "robinhood";
   instrument: "equity" | "option" | "crypto";
   symbol: string;
@@ -59,6 +60,10 @@ export interface GateContext {
   liquidity: LiquidityReading | null;
   contract: OptionContract | null;
   brokerReview: { alerts: string[]; ok: boolean } | null;
+  /** Severe recent news about this symbol, if the news guard found any. */
+  badNews?: string | null;
+  /** Other moonshots already open. */
+  openMoonshots?: number;
 }
 
 export interface Decision {
@@ -87,6 +92,12 @@ export function evaluateRules(intent: OrderIntent, ctx: GateContext, now = Date.
   const p = ctx.policy;
   const r: RuleResult[] = [];
   const notional = notionalOf(intent);
+  const core = intent.origin === "core";
+  const moon = intent.origin === "moonshot";
+  const maxWeight = core ? p.corePct + 0.02 : moon ? p.moonshotPct : p.maxPositionPct;
+  const minPrice = moon ? 1 : p.minPrice;
+  const maxVol = moon ? Math.max(2.5, p.maxAnnualVol) : p.maxAnnualVol;
+  const minScore = moon ? Math.max(40, p.minCompositeScore) : p.minCompositeScore;
   const opening = intent.side === "buy" || (intent.instrument === "option" && intent.option?.positionEffect === "open");
 
   // 1. Kill switch
@@ -142,14 +153,24 @@ export function evaluateRules(intent: OrderIntent, ctx: GateContext, now = Date.
       ok ? "Large enough for a fractional order." : "Below Robinhood's fractional minimum. The policy is too tight for this account size."));
   }
 
+  // Growth plan: each sleeve only buys what it is for
+  if (opening && (core || moon)) {
+    const ok = core ? p.corePct > 0 && sym === CORE_SYMBOL && intent.instrument === "equity" : p.moonshotPct > 0 && intent.instrument === "equity" && (ctx.openMoonshots ?? 0) === 0;
+    r.push(rule("sleeve", core ? "Growth core" : "Moonshot", core ? sym : `${ctx.openMoonshots ?? 0} open`, core ? CORE_SYMBOL : "one at a time", ok ? "GO" : "NO-GO",
+      ok ? "Inside the growth plan." : core ? "The core only buys SPY, and only when it is switched on." : "Moonshots are off, or one is already open."));
+  } else if (opening && p.corePct > 0 && sym === CORE_SYMBOL && intent.origin !== "person") {
+    r.push(rule("sleeve", "Growth core", sym, "core only", "NO-GO", "SPY is held by the growth core."));
+  }
+  if (opening && ctx.badNews) r.push(rule("news", "Bad news", "found", "none", intent.origin === "person" ? "HOLD" : "NO-GO", ctx.badNews));
+
   // 7–9. Portfolio limits (opening only)
   if (opening) {
-    if (ctx.equity == null) r.push(rule("weight", "Position weight", "equity unknown", `≤ ${pct(p.maxPositionPct)}`, "HOLD", "Account equity was not read."));
+    if (ctx.equity == null) r.push(rule("weight", "Position weight", "equity unknown", `≤ ${pct(maxWeight)}`, "HOLD", "Account equity was not read."));
     else {
       const w = (ctx.currentPositionValue + notional) / ctx.equity;
-      r.push(w <= p.maxPositionPct
-        ? rule("weight", "Position weight", pct(w), `≤ ${pct(p.maxPositionPct)}`, "GO", "Concentration within limit.")
-        : rule("weight", "Position weight", pct(w), `≤ ${pct(p.maxPositionPct)}`, "NO-GO", "Position would be too concentrated."));
+      r.push(w <= maxWeight
+        ? rule("weight", "Position weight", pct(w), `≤ ${pct(maxWeight)}`, "GO", "Concentration within limit.")
+        : rule("weight", "Position weight", pct(w), `≤ ${pct(maxWeight)}`, "NO-GO", "Position would be too concentrated."));
     }
     r.push(ctx.tradesToday < p.maxTradesPerDay
       ? rule("count", "Trades today", String(ctx.tradesToday), `< ${p.maxTradesPerDay}`, "GO", "Within the daily trade budget.")
@@ -178,17 +199,18 @@ export function evaluateRules(intent: OrderIntent, ctx: GateContext, now = Date.
   // 12–15. Entry quality for equity and crypto buys
   if (intent.instrument !== "option" && intent.side === "buy") {
     const px = ctx.quote?.price ?? intent.estPrice;
-    if (intent.instrument === "equity") r.push(px >= p.minPrice
-      ? rule("price", "Minimum price", usd(px), `≥ ${usd(p.minPrice)}`, "GO", "Not a penny stock.")
-      : rule("price", "Minimum price", usd(px), `≥ ${usd(p.minPrice)}`, "NO-GO", "Below the minimum price."));
+    if (intent.instrument === "equity") r.push(px >= minPrice
+      ? rule("price", "Minimum price", usd(px), `≥ ${usd(minPrice)}`, "GO", "Not a penny stock.")
+      : rule("price", "Minimum price", usd(px), `≥ ${usd(minPrice)}`, "NO-GO", "Below the minimum price."));
     const s = ctx.signal;
-    if (!s || s.composite == null) r.push(rule("score", "Quant composite", "unfilled", `≥ ${p.minCompositeScore}`, "HOLD", "Not enough history to score."));
-    else r.push(s.composite >= p.minCompositeScore
-      ? rule("score", "Quant composite", String(s.composite), `≥ ${p.minCompositeScore}`, "GO", `Model stance ${s.stance}.`)
-      : rule("score", "Quant composite", String(s.composite), `≥ ${p.minCompositeScore}`, intent.origin === "person" ? "HOLD" : "NO-GO", "The model does not support this entry."));
-    if (s?.vol20 != null) r.push(s.vol20 <= p.maxAnnualVol
-      ? rule("vol", "Realised volatility", pct(s.vol20, 0), `≤ ${pct(p.maxAnnualVol, 0)}`, "GO", "Volatility within tolerance.")
-      : rule("vol", "Realised volatility", pct(s.vol20, 0), `≤ ${pct(p.maxAnnualVol, 0)}`, "HOLD", "Too volatile for the policy."));
+    if (core) r.push(rule("score", "Quant composite", String(s?.composite ?? "unfilled"), "any", "SKIP", "The core is held through all conditions."));
+    else if (!s || s.composite == null) r.push(rule("score", "Quant composite", "unfilled", `≥ ${minScore}`, "HOLD", "Not enough history to score."));
+    else r.push(s.composite >= minScore
+      ? rule("score", "Quant composite", String(s.composite), `≥ ${minScore}`, "GO", `Model stance ${s.stance}.`)
+      : rule("score", "Quant composite", String(s.composite), `≥ ${minScore}`, intent.origin === "person" ? "HOLD" : "NO-GO", "The model does not support this entry."));
+    if (s?.vol20 != null) r.push(s.vol20 <= maxVol
+      ? rule("vol", "Realised volatility", pct(s.vol20, 0), `≤ ${pct(maxVol, 0)}`, "GO", "Volatility within tolerance.")
+      : rule("vol", "Realised volatility", pct(s.vol20, 0), `≤ ${pct(maxVol, 0)}`, "HOLD", "Too volatile for the policy."));
     if (intent.origin === "analyst") {
       const c = intent.conviction ?? null;
       r.push(c != null && c >= p.minConviction
@@ -284,6 +306,8 @@ export async function decide(intent: OrderIntent, ctx: GateContext, now = Date.n
     liquidity: ctx.liquidity,
     contract: ctx.contract ? { occ: ctx.contract.occ, bid: ctx.contract.bid, ask: ctx.contract.ask, oi: ctx.contract.openInterest } : null,
     brokerReview: ctx.brokerReview,
+    badNews: ctx.badNews ?? null,
+    openMoonshots: ctx.openMoonshots ?? 0,
     killSwitch: ctx.killSwitch,
   };
   const receipt = await sha256Hex(canonical({ intent, rules, verdict, policyHash: ph, policyVersion: ctx.policy.version, inputs, decidedAt: now }));

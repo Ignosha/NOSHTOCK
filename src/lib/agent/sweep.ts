@@ -160,6 +160,13 @@ export const sweep = {
     persist();
     emit();
   },
+  /** Volatile, liquid single stocks that are already rising strongly, strongest first. */
+  moonshots(n: number): SweepRow[] {
+    return Object.values(rows)
+      .filter((r) => !r.etf && (r.composite ?? -1) >= 40 && (r.vol20 ?? 0) >= 0.6 && (r.vol20 ?? 9) <= 2.5 && r.price >= 1 && (r.advDollars ?? 0) >= 10_000_000 && r.changePct > 0 && Date.now() - r.t < 36 * 3600_000)
+      .sort((a, b) => (b.composite as number) * (b.vol20 as number) - (a.composite as number) * (a.vol20 as number))
+      .slice(0, n);
+  },
   /** Best liquid candidates from the latest readings. */
   candidates(opts: { n: number; minAdv: number; minPrice: number; minScore: number; maxAgeHours?: number }): SweepRow[] {
     const maxAge = (opts.maxAgeHours ?? 36) * 3600_000;

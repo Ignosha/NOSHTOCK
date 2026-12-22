@@ -9,6 +9,8 @@ import { tradableProducts } from "../lib/broker/products";
 import { robinhood } from "../lib/broker/robinhood";
 import { readAccount } from "../lib/desk";
 import { sweep } from "../lib/agent/sweep";
+import { blocks, unblock } from "../lib/agent/newsGuard";
+import { CORE_SYMBOL, marks } from "../lib/agent/sleeves";
 import { store, type Autonomy } from "../lib/settings";
 
 const MODE_COPY: Record<Autonomy, string> = {
@@ -77,6 +79,15 @@ export default function Analyst({ go }: { go: Nav }) {
       </div>
 
       <WillItTrade s={s} />
+
+      <section className="panel stack">
+        <h3>Growth plan</h3>
+        <div className="line"><span>Growth core</span><span className="faint">{policy.corePct > 0 ? `${fmt.pct(policy.corePct, 0, false)} of the account in ${CORE_SYMBOL}, bought and held` : "Off. Settings → Policy → Growth plan"}</span></div>
+        <div className="line"><span>Moonshot</span><span className="faint">{policy.moonshotPct > 0 ? `Up to ${fmt.pct(policy.moonshotPct, 0, false)} in one stock · ${marks.moonshots(store.accountScope(s)).join(", ") || "looking"}` : "Off"}</span></div>
+        <div className="line"><span>News and crash guard</span><span className="faint">{policy.newsGuard ? "On · every 5 min while the scheduler runs and the market is open" : "Off"}</span></div>
+        {Object.entries(blocks()).map(([sym, b]) => <div className="line" key={sym}><span className="v-NO-GO">{sym} blocked</span><span className="faint">{b.reason} <button className="btn sm ghost" onClick={() => { unblock(sym); refresh((n) => n + 1); }}>Allow again</button></span></div>)}
+        <span className="faint">Selling after bad news limits the damage; the price has often already dropped. Options positions are not covered.</span>
+      </section>
 
       <section className="panel stack">
         <h3>News radar · research only</h3>

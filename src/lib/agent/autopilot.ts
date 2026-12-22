@@ -20,9 +20,12 @@ import { loadMemory, memoryBrief } from "../noshx/memory";
 import { sweep } from "./sweep";
 import { execute, prepare, readAccount, type AccountView, type PreparedOrder } from "../desk";
 import { getChain, daysToExpiry } from "../market/cboe";
-import { getDaily, getQuote } from "../market/yahoo";
+import { getDaily, getQuote, sessionOpen } from "../market/yahoo";
 import { atr as atrOf } from "../quant/indicators";
-import { fitQuantity } from "../quant/fit";
+import { exitReason } from "../quant/exits";
+import { fitQuantity, largestOrder, MIN_FRACTIONAL_ORDER_USD } from "../quant/fit";
+import { blocks, checkNews } from "./newsGuard";
+import { CORE_SYMBOL, marks } from "./sleeves";
 import { computeSignal, sizePosition } from "../quant/signals";
 import { nativeLedger } from "../native";
 import { paper } from "../broker/paper";
@@ -50,6 +53,7 @@ export interface LogLine {
 let queue: QueueItem[] = [];
 let log: LogLine[] = [];
 let timer: ReturnType<typeof setInterval> | null = null;
+let guard: ReturnType<typeof setInterval> | null = null;
 let busy = false;
 let lastMemo = "";
 const listeners = new Set<() => void>();
@@ -72,6 +76,7 @@ export function policySummary(p: Policy): string {
     `entries need quant composite ≥ ${p.minCompositeScore} and analyst conviction ≥ ${p.minConviction}`,
     `min price $${p.minPrice}, max realised vol ${(p.maxAnnualVol * 100).toFixed(0)}%`,
     `options ${p.allowOptions ? `enabled (long only, DTE ≥ ${p.minDte}, OI ≥ ${p.minOpenInterest})` : "disabled"}`,
+    `growth core ${(p.corePct * 100).toFixed(0)}% in SPY and moonshots up to ${(p.moonshotPct * 100).toFixed(0)}% are run by the desk, not by you`,
     `short selling ${p.allowShort ? "allowed" : "disabled"}`,
   ].join("\n");
 }
@@ -98,29 +103,60 @@ async function act(item: QueueItem) {
   emit();
 }
 
+/** Orders sent moments ago may not show in the account yet; never send the same one twice. */
+const recent = new Map<string, number>();
+const justSent = (side: string, symbol: string) => Date.now() - (recent.get(`${side}|${symbol}`) ?? 0) < 10 * 60_000;
+
+/** A newer check replaces an unsent one for the same symbol and side. */
+function supersede(side: string, symbol: string) {
+  for (const q of queue) {
+    const i = q.prepared.decision.intent;
+    if (q.status === "pending" && i.side === side && i.symbol === symbol && i.origin !== "person") {
+      q.status = "rejected";
+      q.note = "Replaced by a newer check.";
+    }
+  }
+}
+
+async function send(intent: OrderIntent, stop: number | null, target: number | null): Promise<QueueItem> {
+  const prepared = await prepare(intent);
+  supersede(intent.side, intent.symbol);
+  const item: QueueItem = { id: prepared.decision.intent.id, createdAt: Date.now(), proposal: null, prepared, status: "pending", note: "", stop, target };
+  await act(item);
+  if (item.status === "sent") recent.set(`${intent.side}|${intent.symbol}`, Date.now());
+  say(item.status === "sent" ? "info" : "warn", `${intent.side.toUpperCase()} ${intent.symbol}: ${prepared.decision.verdict} · ${item.note}`);
+  return item;
+}
+
 async function exitsPass(policy: Policy) {
   const acct = await readAccount();
+  const scope = store.accountScope(store.settings());
+  marks.keep(scope, acct.positions.map((p) => p.symbol));
   for (const pos of acct.positions.filter((p) => p.instrument !== "option" && p.quantity > 0)) {
     try {
+      const sleeve = marks.sleeve(scope, pos.symbol, policy);
+      if (sleeve === "core" || justSent("sell", pos.symbol)) continue;
       const [d, q] = await Promise.all([getDaily(pos.symbol, "1y"), getQuote(pos.symbol)]);
-      const a = atrOf(d.bars, 14);
-      if (!a || pos.avgCost == null) continue;
+      if (pos.instrument === "equity" && !sessionOpen(q)) continue; // checked again when the market opens
       const paperPos = acct.venue === "paper" ? paper.book().positions.find((p) => paper.key(p) === pos.key) : null;
-      const recentHigh = Math.max(...d.bars.slice(-20).map((b) => b.h), q.price);
-      const high = paperPos ? Math.max(paperPos.highWater, q.price) : recentHigh;
       if (paperPos) paper.mark(pos.key, q.price);
-      const hardStop = paperPos?.stop ?? pos.avgCost - policy.stopAtr * a;
-      const trail = high - policy.trailAtr * a;
-      const stop = Math.max(hardStop, high > pos.avgCost + a ? trail : -Infinity);
-      const target = paperPos?.target ?? pos.avgCost + policy.targetAtr * a;
-      const sig = computeSignal(pos.symbol, d.bars);
+      const a = atrOf(d.bars, 14);
       let why = "";
-      if (q.price <= stop) why = `stop ${stop.toFixed(2)} hit`;
-      else if (q.price >= target) why = `target ${target.toFixed(2)} reached`;
-      else if (sig.stance === "AVOID") why = `model turned AVOID (${sig.composite})`;
+      if (a && pos.avgCost != null) {
+        const sig = computeSignal(pos.symbol, d.bars);
+        why = exitReason({
+          sleeve, price: q.price, prevClose: q.prevClose, avgCost: pos.avgCost, atr: a, high: marks.high(scope, pos.symbol, q.price, pos.avgCost),
+          stance: sig.stance, composite: sig.composite, stop: paperPos?.stop, target: paperPos?.target, policy,
+        });
+      }
+      if (!why && policy.newsGuard && pos.instrument === "equity") {
+        const n = await checkNews(pos.symbol, q.changePct, true).catch(() => null);
+        if (n?.action === "sell") why = `bad news: ${n.reason}`;
+        else if (n?.action === "block") say("warn", `${pos.symbol}: unconfirmed bad news, holding but not buying more. ${n.reason}`);
+      }
       if (!why) continue;
       say("info", `Exit signal ${pos.symbol}: ${why}`);
-      const prepared = await prepare({
+      await send({
         ...intentBase(pos.symbol),
         origin: "exit-rule",
         instrument: pos.instrument === "crypto" ? "crypto" : "equity",
@@ -130,13 +166,56 @@ async function exitsPass(policy: Policy) {
         limitPrice: null,
         estPrice: q.price,
         thesis: `Exit rule: ${why}.`,
-      });
-      await act({ id: prepared.decision.intent.id, createdAt: Date.now(), proposal: null, prepared, status: "pending", note: "", stop: null, target: null });
+      }, null, null);
     } catch (e) {
       say("warn", `Exit check ${pos.symbol}: ${(e as Error).message}`);
     }
   }
   return acct;
+}
+
+async function buyShares(origin: "core" | "moonshot", symbol: string, dollars: number, thesis: string) {
+  const q = await getQuote(symbol);
+  if (!sessionOpen(q)) return;
+  const quantity = store.policy().allowFractional ? Math.floor((dollars / q.price) * 1e6) / 1e6 : Math.floor(dollars / q.price);
+  if (quantity * q.price < MIN_FRACTIONAL_ORDER_USD) return;
+  await send({ ...intentBase(symbol), origin, instrument: "equity", side: "buy", quantity, orderType: "market", limitPrice: null, estPrice: q.price, thesis }, null, null);
+}
+
+/** Growth core: build SPY up to its share of the account and hold it. It never sells. */
+async function corePass(acct: AccountView, policy: Policy) {
+  if (!(policy.corePct > 0) || !acct.equity || justSent("buy", CORE_SYMBOL)) return;
+  const held = acct.positions.find((p) => p.symbol === CORE_SYMBOL && p.instrument === "equity");
+  const price = held ? (await getQuote(CORE_SYMBOL)).price : 0;
+  const gap = policy.corePct * acct.equity - (held ? held.quantity * price : 0);
+  if (gap < Math.max(MIN_FRACTIONAL_ORDER_USD, acct.equity * 0.05)) return;
+  const cash = spendable(acct);
+  await buyShares("core", CORE_SYMBOL, Math.min(gap, policy.maxOrderNotional * 0.99, cash == null ? Infinity : cash * 0.95), `Growth core: hold ${(policy.corePct * 100).toFixed(0)}% of the account in SPY.`);
+}
+
+/** One high-risk stock at a time: very volatile, liquid, and already strongly rising. */
+async function moonshotPass(acct: AccountView, policy: Policy) {
+  const scope = store.accountScope(store.settings());
+  if (!(policy.moonshotPct > 0) || !acct.equity || marks.moonshots(scope).length) return;
+  const held = new Set(acct.positions.map((p) => p.symbol));
+  const pick = sweep.moonshots(20).find((r) => !held.has(r.symbol) && !blocks()[r.symbol]);
+  if (!pick) {
+    say("info", "Moonshot: nothing qualifies yet. The market sweep has to find a volatile, liquid stock that is rising strongly.");
+    return;
+  }
+  const cash = spendable(acct);
+  await buyShares("moonshot", pick.symbol, largestOrder(acct.equity, cash, { ...policy, maxPositionPct: policy.moonshotPct }), `Moonshot: composite ${pick.composite}, volatility ${((pick.vol20 ?? 0) * 100).toFixed(0)}% a year. Most of these lose money.`);
+}
+
+/** The growth plan and full-market mode both need fresh market readings. */
+function ensureSweep() {
+  const s = store.settings();
+  const st = sweep.state();
+  const stale = !st.lastPassCompletedAt || Date.now() - st.lastPassCompletedAt > 12 * 3600_000;
+  if ((store.policy().moonshotPct > 0 || s.universe === "market") && stale && !st.running) {
+    say("info", "Scanning the whole market in the background (about an hour).");
+    sweep.start(s.secContact, { etfs: s.sweepEtfs }).catch((e) => say("warn", `Market scan: ${(e as Error).message}`));
+  }
 }
 
 async function candidateSymbols(held: Set<string>): Promise<string[]> {
@@ -226,6 +305,7 @@ async function rulesCycle(symbols: string[], acct: AccountView, policy: Policy) 
   const bench = await getDaily("SPY", "2y").then((d) => d.bars, () => undefined);
   let cash = spendable(acct);
   for (const symbol of symbols) {
+    if (justSent("buy", symbol)) continue;
     try {
       const [d, q] = await Promise.all([getDaily(symbol, "2y"), getQuote(symbol)]);
       const sig = computeSignal(symbol, d.bars, bench);
@@ -242,7 +322,7 @@ async function rulesCycle(symbols: string[], acct: AccountView, policy: Policy) 
         say("warn", `${symbol}: could not size an order (equity, buying power or price range missing or too small).`);
         continue;
       }
-      const prepared = await prepare({
+      const item = await send({
         ...intentBase(symbol),
         origin: "rules",
         instrument: crypto ? "crypto" : "equity",
@@ -252,11 +332,8 @@ async function rulesCycle(symbols: string[], acct: AccountView, policy: Policy) 
         limitPrice: null,
         estPrice: q.price,
         thesis: `Free rules: quant composite ${sig.composite} is LONG. No AI research was done.`,
-      });
-      const item: QueueItem = { id: prepared.decision.intent.id, createdAt: Date.now(), proposal: null, prepared, status: "pending", note: "", stop: sized.stop, target: sized.target };
-      await act(item);
+      }, sized.stop, sized.target);
       if (item.status === "sent" && cash != null) cash = Math.max(0, cash - quantity * q.price);
-      say(item.status === "sent" ? "info" : "warn", `${symbol}: ${prepared.decision.verdict} · ${item.note}`);
     } catch (e) {
       say("warn", `${symbol}: ${(e as Error).message}`);
     }
@@ -309,6 +386,20 @@ async function noshxCycle(openPositions: number) {
   }
 }
 
+/** Between cycles, only look for reasons to sell. No AI research and no buying. */
+async function guardPass(): Promise<void> {
+  if (busy || store.killSwitch()) return;
+  busy = true;
+  try {
+    await exitsPass(store.policy());
+  } catch (e) {
+    say("warn", `Guard: ${(e as Error).message}`);
+  } finally {
+    busy = false;
+    emit();
+  }
+}
+
 export async function runCycle(): Promise<void> {
   if (busy) return;
   busy = true;
@@ -321,9 +412,17 @@ export async function runCycle(): Promise<void> {
       say("warn", "Kill switch engaged: cycle skipped.");
       return;
     }
-    const acct = await exitsPass(policy);
+    ensureSweep();
+    let acct = await exitsPass(policy);
     if (acct.equity != null) store.addSnapshot(acct.equity, acct.venue);
+    if (policy.corePct > 0 || policy.moonshotPct > 0) {
+      for (const pass of [corePass, moonshotPass]) {
+        await pass(acct, policy).catch((e) => say("warn", `Growth plan: ${(e as Error).message}`));
+        acct = await readAccount();
+      }
+    }
     const held = new Set(acct.positions.map((p) => p.symbol));
+    if (policy.corePct > 0) held.add(CORE_SYMBOL);
     if (s.driver === "noshx" && s.engine !== "local") {
       const before = queue.length;
       try {
@@ -459,11 +558,14 @@ export const autopilot = {
     if (timer) return;
     const minutes = Math.max(5, store.settings().cycleMinutes);
     timer = setInterval(runCycle, minutes * 60_000);
-    say("info", `Scheduler on: every ${minutes} min`);
+    guard = setInterval(guardPass, 5 * 60_000);
+    say("info", `Scheduler on: every ${minutes} min, with a news and crash check every 5 min`);
     runCycle();
   },
   stop() {
     if (timer) clearInterval(timer);
+    if (guard) clearInterval(guard);
+    guard = null;
     timer = null;
     say("info", "Scheduler off");
   },
