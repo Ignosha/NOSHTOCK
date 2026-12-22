@@ -80,6 +80,15 @@ describe("sleeves at the gate", () => {
     expect(bad(intent({}), rough).length).toBeGreaterThan(0);
     expect(bad(sell, ctx({ heldQuantity: 5, killSwitch: true }))).toEqual(["kill"]);
   });
+  it("fails closed on crypto readings and caps crypto", () => {
+    const coin = intent({ origin: "rules", instrument: "crypto", symbol: "BTC-USD", quantity: 0.0149 });
+    const calm = { signal: { composite: 60, stance: "LONG", vol20: 0.5 } as any };
+    const c = (ok: boolean) => [{ id: "cTrend", label: "", value: "", limit: "", ok, reason: "" }];
+    expect(bad(coin, ctx({ ...calm, cryptoChecks: c(true) }))).toEqual([]);
+    expect(bad(coin, ctx({ ...calm, cryptoChecks: c(false) }))).toEqual(["cTrend"]);
+    expect(bad(coin, ctx({ ...calm, cryptoChecks: null }))).toEqual(["cRead"]);
+    expect(bad({ ...coin, quantity: 0.016 }, ctx({ ...calm, cryptoChecks: c(true) }))).toEqual(["weight"]);
+  });
   it("refuses to buy into bad news", () => expect(bad(intent({}), ctx({ badNews: "x" }))).toEqual(["news"]));
 });
 

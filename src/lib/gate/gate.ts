@@ -62,6 +62,8 @@ export interface GateContext {
   brokerReview: { alerts: string[]; ok: boolean } | null;
   /** Severe recent news about this symbol, if the news guard found any. */
   badNews?: string | null;
+  /** Native crypto readings; null when they could not be taken. */
+  cryptoChecks?: { id: string; label: string; value: string; limit: string; ok: boolean; reason: string }[] | null;
   /** Next earnings report, YYYY-MM-DD, when known. */
   earnings?: string | null;
   /** Inside the automatic buying hours; null when the hours are unknown. */
@@ -98,7 +100,7 @@ export function evaluateRules(intent: OrderIntent, ctx: GateContext, now = Date.
   const notional = notionalOf(intent);
   const core = intent.origin === "core";
   const moon = intent.origin === "moonshot";
-  const maxWeight = core ? p.corePct + 0.02 : moon ? p.moonshotPct : p.maxPositionPct;
+  const maxWeight = core ? p.corePct + 0.02 : moon ? p.moonshotPct : intent.instrument === "crypto" && p.cryptoPct > 0 ? p.cryptoPct : p.maxPositionPct;
   const minPrice = moon ? 1 : p.minPrice;
   const maxVol = moon ? Math.max(2.5, p.maxAnnualVol) : p.maxAnnualVol;
   const minScore = moon ? Math.max(40, p.minCompositeScore) : p.minCompositeScore;
@@ -174,6 +176,11 @@ export function evaluateRules(intent: OrderIntent, ctx: GateContext, now = Date.
     const days = Math.ceil((Date.parse(ctx.earnings) - now) / 86_400_000);
     if (days <= p.earningsBlackoutDays)
       r.push(rule("earnings", "Earnings soon", ctx.earnings, `> ${p.earningsBlackoutDays} days away`, intent.origin === "person" ? "HOLD" : "NO-GO", "A report can move the price sharply overnight, past any stop."));
+  }
+  if (opening && intent.instrument === "crypto" && ctx.cryptoChecks !== undefined) {
+    const block = intent.origin === "person" ? "HOLD" as const : "NO-GO" as const;
+    if (!ctx.cryptoChecks) r.push(rule("cRead", "Crypto readings", "unfilled", "read", block, "The live crypto feeds did not answer."));
+    else for (const c of ctx.cryptoChecks) r.push(rule(c.id, c.label, c.value, c.limit, c.ok ? "GO" : block, c.reason));
   }
   if (opening && p.buyWindow && intent.instrument === "equity" && intent.origin !== "person" && ctx.inWindow === false)
     r.push(rule("window", "Buying hours", "outside", "45 min after open to 15 min before close", "HOLD", "Spreads are widest near the open and close."));
@@ -328,6 +335,7 @@ export async function decide(intent: OrderIntent, ctx: GateContext, now = Date.n
     brokerReview: ctx.brokerReview,
     badNews: ctx.badNews ?? null,
     earnings: ctx.earnings ?? null,
+    cryptoChecks: ctx.cryptoChecks ?? null,
     inWindow: ctx.inWindow ?? null,
     openMoonshots: ctx.openMoonshots ?? 0,
     killSwitch: ctx.killSwitch,

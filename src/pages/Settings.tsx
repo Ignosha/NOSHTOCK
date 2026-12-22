@@ -5,6 +5,7 @@ import { netFetch } from "../lib/http";
 import { getQuotes } from "../lib/market/yahoo";
 import { freeModels, isOpenCode } from "../lib/agent/local";
 import { readOtherAccounts } from "../lib/desk";
+import { kalshiBalance } from "../lib/events";
 import { paper } from "../lib/broker/paper";
 import { robinhood, rhPortfolio, rhAccounts, ROBINHOOD_MCP_URL, type RhAccount } from "../lib/broker/robinhood";
 import { DEFAULT_POLICY, SMALL_ACCOUNT_LIMITS, type Policy } from "../lib/gate/policy";
@@ -19,6 +20,9 @@ const POLICY_FIELDS: { group: string; fields: Field[] }[] = [
     fields: [
       { k: "corePct", label: "Growth core: hold in SPY", kind: "pct", help: "Bought and held through falls. The desk never sells it." },
       { k: "moonshotPct", label: "Moonshot: most in one high-risk stock", kind: "pct", help: "0 turns moonshots off. Expect to lose most of this money most of the time." },
+      { k: "cryptoPct", label: "Crypto around the clock: most of the account", kind: "pct", help: "One coin at a time. Robinhood charges about 0.95% each way." },
+      { k: "events", label: "Predict event contracts", kind: "bool" },
+      { k: "eventsLive", label: "Send real Kalshi orders (needs your key below)", kind: "bool" },
       { k: "newsBuys", label: "Buy on confirmed good news", kind: "bool", help: "Two publishers, a 1% rise and a LONG model reading, then every gate rule." },
       { k: "maxPortfolioRiskPct", label: "Most the account can lose if every stop hits", kind: "pct", help: "Shared by all positions except the growth core. Prices can gap past stops." },
       { k: "earningsBlackoutDays", label: "No buys this many days before earnings", kind: "num" },
@@ -117,7 +121,7 @@ function PolicyEditor() {
       <div className="row" style={{ marginTop: 16 }}>
         <button className="btn primary" onClick={() => { const n = store.savePolicy(p); setP(n); setSaved(`Saved as v${n.version}`); }}>Save policy</button>
         <button className="btn ghost" onClick={() => setP({ ...DEFAULT_POLICY, version: p.version })}>Reset to defaults</button>
-        <button className="btn ghost" onClick={() => { setP({ ...p, ...SMALL_ACCOUNT_LIMITS }); setSaved("Small-account limits loaded: 50% held in SPY, up to 20% in one moonshot, up to 25% in one other stock, $3 per order, and new buys stop after a 10% down day. Review, then Save policy."); }}>Load small-account limits</button>
+        <button className="btn ghost" onClick={() => { setP({ ...p, ...SMALL_ACCOUNT_LIMITS }); setSaved("Small-account limits loaded: 50% held in SPY, up to 20% in one moonshot, up to 15% in crypto, up to 25% in one other stock, $3 per order, and new buys stop after a 10% down day. Review, then Save policy."); }}>Load small-account limits</button>
         <span className="faint">{saved}{p.allowOptions && "  ·  options enabled"}</span>
       </div>
     </Section>
@@ -216,6 +220,30 @@ function LiveBalance({s,save}: {s:S;save:(x:Partial<S>)=>void}) {
       <span className="faint">Switching accounts starts in Observe. No order is sent by this monitor.</span>
     </> : "Reading Robinhood balances…"}
   </div>;
+}
+
+function KalshiPanel() {
+  const [id, setId] = useState("");
+  const [pem, setPem] = useState("");
+  const [saved, setSaved] = useState(false);
+  const [msg, setMsg] = useState("");
+  useEffect(() => { if (isDesktop()) secrets.get("kalshi.key_id").then((v) => setSaved(!!v), () => undefined); }, []);
+  const check = () => { setMsg("Checking…"); return kalshiBalance().then((b) => setMsg(`✓ Connected · ${fmt.usd(b)} available`), (e) => setMsg(String(e))); };
+  return <Section title="Kalshi">
+    <p className="muted">Only for real event contracts. Robinhood does not let agents trade them, so this needs your own verified Kalshi account and an RSA API key. Both stay in the macOS keychain. Predictions run on paper without it.</p>
+    <div className="stack">
+      <input className="input" placeholder={saved ? "Key ID saved" : "API key ID"} value={id} onChange={(e) => setId(e.target.value)} />
+      <textarea className="input" style={{ height: 80 }} spellCheck={false} placeholder={saved ? "Private key saved" : "-----BEGIN RSA PRIVATE KEY-----"} value={pem} onChange={(e) => setPem(e.target.value)} />
+      <div className="row">
+        <button className="btn primary" disabled={!isDesktop() || !id.trim() || !pem.trim()} onClick={async () => {
+          try { await secrets.set("kalshi.key_id", id.trim()); await secrets.set("kalshi.private_key", pem.trim()); setId(""); setPem(""); setSaved(true); await check(); } catch { setMsg("Could not save to the keychain."); }
+        }}>Save and check</button>
+        {saved && <><button className="btn" onClick={check}>Check connection</button>
+          <button className="btn ghost" onClick={async () => { await secrets.remove("kalshi.private_key"); await secrets.remove("kalshi.key_id"); store.savePolicy({ ...store.policy(), eventsLive: false }); setSaved(false); setMsg("Removed. Predictions are paper only."); }}>Remove</button></>}
+        <span role="status">{msg}</span>
+      </div>
+    </div>
+  </Section>;
 }
 
 function OtherAccounts() {
@@ -389,6 +417,8 @@ export default function Settings() {
       </Section>
 
       <EnginePanel s={s} save={save} />
+
+      <KalshiPanel />
 
       <PolicyEditor />
 

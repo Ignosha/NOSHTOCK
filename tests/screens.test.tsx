@@ -10,6 +10,7 @@ import Login from "../src/pages/Login";
 import Market from "../src/pages/Market";
 import NoshX from "../src/pages/NoshX";
 import Options from "../src/pages/Options";
+import Predictions from "../src/pages/Predictions";
 import Settings from "../src/pages/Settings";
 import Symbol from "../src/pages/Symbol";
 import Transfers from "../src/pages/Transfers";
@@ -26,6 +27,7 @@ const screens = {
   Login: <Login />,
   Market: <Market go={go} />,
   NoshX: <NoshX go={go} />,
+  Predictions: <Predictions />,
   Options: <Options go={go} />,
   Settings: <Settings />,
   Symbol: <Symbol go={go} symbol="SPY" />,

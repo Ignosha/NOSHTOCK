@@ -45,6 +45,9 @@ export interface Policy {
   // growth plan
   corePct: number; // of equity held in SPY through ups and downs; 0 = off
   moonshotPct: number; // most of equity in one high-risk stock; 0 = off
+  cryptoPct: number; // most of equity in crypto, traded around the clock; 0 = off
+  events: boolean; // predict event contracts, on paper unless eventsLive
+  eventsLive: boolean; // send real Kalshi orders with the person's own key
   newsBuys: boolean; // buy on confirmed good news, through every other rule
   maxPortfolioRiskPct: number; // loss if every stop is hit at once; excludes the core
   earningsBlackoutDays: number; // no new buys this close to an earnings report; 0 = off
@@ -86,6 +89,9 @@ export const DEFAULT_POLICY: Policy = {
   allowlist: [],
   corePct: 0,
   moonshotPct: 0,
+  cryptoPct: 0,
+  events: true,
+  eventsLive: false,
   newsBuys: false,
   maxPortfolioRiskPct: 0.06,
   earningsBlackoutDays: 3,
@@ -106,9 +112,10 @@ export const SMALL_ACCOUNT_LIMITS: Partial<Policy> = {
   riskPerTradePct: 0.02,
   maxTradesPerDay: 4,
   maxDailyLossPct: 0.1,
-  maxOpenPositions: 3,
+  maxOpenPositions: 4,
   corePct: 0.5,
   moonshotPct: 0.2,
+  cryptoPct: 0.15,
   newsBuys: true,
   maxPortfolioRiskPct: 0.12,
   newsGuard: true,

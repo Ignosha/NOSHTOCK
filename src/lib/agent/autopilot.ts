@@ -28,6 +28,7 @@ import { fitQuantity, largestOrder, MIN_FRACTIONAL_ORDER_USD } from "../quant/fi
 import { blocks, checkNews } from "./newsGuard";
 import { insidersFirst } from "./insiders";
 import { inBuyWindow, regime } from "./marketState";
+import { runEvents } from "../events";
 import { CORE_SYMBOL, marks } from "./sleeves";
 import { computeSignal, sizePosition } from "../quant/signals";
 import { nativeLedger } from "../native";
@@ -79,6 +80,7 @@ export function policySummary(p: Policy): string {
     `entries need quant composite ≥ ${p.minCompositeScore} and analyst conviction ≥ ${p.minConviction}`,
     `min price $${p.minPrice}, max realised vol ${(p.maxAnnualVol * 100).toFixed(0)}%`,
     `options ${p.allowOptions ? `enabled (long only, DTE ≥ ${p.minDte}, OI ≥ ${p.minOpenInterest})` : "disabled"}`,
+    `event contracts ${p.events ? (p.eventsLive ? "on, live when Autopilot is live" : "on, paper only") : "off"}`,
     `growth core ${(p.corePct * 100).toFixed(0)}% in SPY and moonshots up to ${(p.moonshotPct * 100).toFixed(0)}% are run by the desk, not by you`,
     `short selling ${p.allowShort ? "allowed" : "disabled"}`,
   ].join("\n");
@@ -194,6 +196,22 @@ async function corePass(acct: AccountView, policy: Policy) {
   if (gap < Math.max(MIN_FRACTIONAL_ORDER_USD, acct.equity * 0.05)) return;
   const cash = spendable(acct);
   await buyShares("core", CORE_SYMBOL, Math.min(gap, policy.maxOrderNotional * 0.99, cash == null ? Infinity : cash * 0.95), `Growth core: hold ${(policy.corePct * 100).toFixed(0)}% of the account in SPY.`);
+}
+
+const COINS = ["BTC-USD", "ETH-USD", "SOL-USD", "XRP-USD"];
+/** Crypto trades day and night: one coin at a time, the strongest that the model rates LONG. */
+async function cryptoPass(acct: AccountView, policy: Policy) {
+  if (!(policy.cryptoPct > 0) || !acct.equity || acct.positions.some((p) => p.instrument === "crypto")) return;
+  const scored = await Promise.all(COINS.map(async (sym) => ({ sym, score: await getDaily(sym, "2y").then((d) => computeSignal(sym, d.bars).composite ?? -999, () => -999) })));
+  const best = scored.filter((x) => x.score >= policy.minCompositeScore && !justSent("buy", x.sym)).sort((a, b) => b.score - a.score)[0];
+  if (!best) return;
+  await rulesCycle([best.sym], acct, { ...policy, maxPositionPct: policy.cryptoPct }, "24/7 crypto");
+}
+
+async function eventsPass(acct: AccountView, policy: Policy) {
+  if (!policy.events) return;
+  const r = await runEvents(acct);
+  for (const line of r.log) say("info", `Predictions: ${line}`);
 }
 
 /** One high-risk stock at a time: very volatile, liquid, and already strongly rising. */
@@ -453,8 +471,8 @@ export async function runCycle(): Promise<void> {
     ensureSweep();
     let acct = await exitsPass(policy);
     if (acct.equity != null) store.addSnapshot(acct.equity, acct.venue);
-    if (policy.corePct > 0 || policy.moonshotPct > 0) {
-      for (const pass of [corePass, moonshotPass]) {
+    if (policy.corePct > 0 || policy.moonshotPct > 0 || policy.cryptoPct > 0 || policy.events) {
+      for (const pass of [corePass, moonshotPass, cryptoPass, eventsPass]) {
         await pass(acct, policy).catch((e) => say("warn", `Growth plan: ${(e as Error).message}`));
         acct = await readAccount();
       }

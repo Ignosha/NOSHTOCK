@@ -87,7 +87,7 @@ function RunEverything({ s, save }: { s: ReturnType<typeof store.settings>; save
       {on ? <div className="row"><button className="btn danger" onClick={() => { autopilot.stop(); save({ autonomy: "observe" }); }}>Stop everything</button></div>
         : step === "idle" ? <div className="row"><button className="btn primary" onClick={() => setStep("confirm")}>Run everything automatically</button></div>
         : <div className="note stack">
-            <div>{live ? <>This trades <b>real money</b> in Robinhood ••••{s.rhAccount.slice(-4)} without asking you first. You could lose all of it. Balances of $200 or less get the small-account limits, including one high-risk moonshot.</> : "Robinhood is not connected, so this runs on paper money."}</div>
+            <div>{live ? <>This trades <b>real money</b> in Robinhood ••••{s.rhAccount.slice(-4)} without asking you first. You could lose all of it. Balances of $200 or less get the small-account limits, including one high-risk moonshot and crypto trades at any hour.</> : "Robinhood is not connected, so this runs on paper money."}</div>
             <div className="row">
               <button className={live ? "btn danger" : "btn primary"} disabled={step === "starting"} onClick={go}>{step === "starting" ? "Starting…" : live ? "Start with real money" : "Start on paper"}</button>
               <button className="btn ghost" onClick={() => setStep("idle")}>Cancel</button>

@@ -14,6 +14,8 @@ import { getDaily, getQuote, sessionOpen } from "./market/yahoo";
 import { nativeLedger, notify } from "./native";
 import { computeSignal, type Signal } from "./quant/signals";
 import { blocks, checkNews } from "./agent/newsGuard";
+import { cryptoReport } from "./events";
+import { atr } from "./quant/indicators";
 import { inBuyWindow } from "./agent/marketState";
 import { marks } from "./agent/sleeves";
 import { nextEarnings, rhSymbol } from "./broker/rhData";
@@ -239,6 +241,12 @@ export async function prepare(intent: OrderIntent): Promise<PreparedOrder> {
       })
     : null;
 
+  let cryptoChecks: GateContext["cryptoChecks"];
+  if (intent.instrument === "crypto" && intent.side === "buy") {
+    const range = daily ? atr(daily.bars, 14) : null;
+    const move = range && quote ? (policy.targetAtr * range) / quote.price : null;
+    cryptoChecks = await cryptoReport(intent.symbol, move).then((r) => r.checks, () => null);
+  }
   let earnings: string | null = null;
   if (policy.earningsBlackoutDays > 0 && intent.side === "buy" && intent.instrument !== "crypto" && intent.origin !== "core" && robinhood.state === "connected") {
     // Funds have no report, and an unread date is recorded as unknown rather than guessed.
@@ -268,6 +276,7 @@ export async function prepare(intent: OrderIntent): Promise<PreparedOrder> {
     contract,
     brokerReview,
     badNews,
+    cryptoChecks,
     earnings,
     inWindow: quote && quote.regularOpen != null ? inBuyWindow(quote) : null,
     openMoonshots: marks.moonshots(scope).filter((x) => x !== intent.symbol.toUpperCase()).length,

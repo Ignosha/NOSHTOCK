@@ -14,6 +14,7 @@ import { allCoins, marketsFor, marketsPage } from "../market/crypto";
 import { getDaily, getQuote, news, search } from "../market/yahoo";
 import { nativeLedger } from "../native";
 import { computeSignal } from "../quant/signals";
+import { cryptoReport, eventMarkets, eventsState, macroData, proposeEvent } from "../events";
 import { store } from "../settings";
 import { addLesson, loadMemory, memoryBrief, scorecard } from "./memory";
 
@@ -113,6 +114,30 @@ export const DESK_TOOLS: DeskTool[] = [
     description: "The active account (paper or live Robinhood): equity, cash, positions with average cost, and the venue.",
     schema: z.object({}),
     run: async () => readAccount(),
+  },
+  {
+    name: "get_crypto_regime",
+    description: "Live crypto conditions for one coin: Coinbase spread and depth, BTC 4-hour trend, Kraken futures funding and open interest, Fear & Greed, and total value locked. A null reading is unknown, not neutral.",
+    schema: z.object({ coin: z.string().min(2).max(10).describe("BTC, ETH, SOL ...") }),
+    run: async ({ coin }) => cryptoReport(coin, null),
+  },
+  {
+    name: "get_event_markets",
+    description: "Open Kalshi contracts in one series with live bid and ask, for example KXHIGHMIA (Miami daily high), KXFED or KXCPI. Also returns the latest official CPI, fed funds and unemployment.",
+    schema: z.object({ series: z.string().min(2).max(40) }),
+    run: async ({ series }) => ({ markets: (await eventMarkets(series)).slice(0, 60), macro: await macroData() }),
+  },
+  {
+    name: "get_event_record",
+    description: "The desk's predictions, results, Brier score and calibration.",
+    schema: z.object({}),
+    run: async () => eventsState(),
+  },
+  {
+    name: "propose_prediction",
+    description: "Submit your probability that a Kalshi contract resolves YES. The gate calibrates it, needs an edge above 15 points, sizes it by quarter-Kelly and rests a maker order, on paper unless the person switched live on. Do the three passes first.",
+    schema: z.object({ ticker: z.string().min(3).max(80), probability_yes: z.number().min(0).max(1), reason: z.string().min(20).max(300).describe("Evidence for, and the strongest case against") }),
+    run: async ({ ticker, probability_yes, reason }) => (await proposeEvent(await readAccount().catch(() => null), ticker, probability_yes, reason)).log,
   },
   {
     name: "get_other_accounts",

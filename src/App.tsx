@@ -15,6 +15,7 @@ import Market from "./pages/Market";
 import SymbolPage from "./pages/Symbol";
 import Options from "./pages/Options";
 import Futures from "./pages/Futures";
+import Predictions from "./pages/Predictions";
 import Crypto from "./pages/Crypto";
 import Transfers from "./pages/Transfers";
 import Analyst from "./pages/Analyst";
@@ -24,6 +25,7 @@ import Settings from "./pages/Settings";
 
 export type Route =
   | { page: "lab" }
+  | { page: "predictions" }
   | { page: "home" }
   | { page: "market" }
   | { page: "symbol"; symbol: string }
@@ -47,6 +49,7 @@ const NAV: { page: Route["page"]; label: string }[] = [
   { page: "crypto", label: "Crypto" },
   { page: "analyst", label: "Autopilot" },
   { page: "lab", label: "Lab" },
+  { page: "predictions", label: "Predictions" },
   { page: "ledger", label: "Ledger" },
 ];
 
@@ -289,6 +292,7 @@ export default function App() {
         return <NoshX go={setRoute} />;
       case "analyst":
         return <Analyst go={setRoute} />;
+      case "predictions": return <Predictions />;
       case "lab": return <Lab key={settings.rhAccount} />;
       case "ledger":
         return <Ledger />;

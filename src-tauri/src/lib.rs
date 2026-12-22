@@ -24,6 +24,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 pub mod bridge;
+pub mod db;
+pub mod events;
+pub mod feeds;
+pub mod gate;
 
 const KEYRING_SERVICE: &str = "app.noshtock.desk";
 /// Fixed so the redirect URI registered with Robinhood's authorization
@@ -500,6 +504,66 @@ async fn opencode_run(model: String, prompt: String) -> Result<String, String> {
     .map_err(|e| e.to_string())?
 }
 
+// ───────────────────────────── crypto and event contracts ─────────────────────────────
+
+fn db_path(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(ledger_path(app)?.with_file_name("noshtock.db"))
+}
+
+fn kalshi_keys() -> Result<Option<feeds::kalshi::Keys>, String> {
+    let read = |name: &str| secret_get(name.to_string()).map(|v| v.filter(|x| !x.trim().is_empty()));
+    Ok(read("kalshi.key_id")?.zip(read("kalshi.private_key")?).map(|(id, pem)| feeds::kalshi::Keys { id, pem }))
+}
+
+/// One event pass at a time: two could both see room for the same order.
+static EVENTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[tauri::command]
+async fn crypto_report(app: AppHandle, coin: String, expected_move: Option<f64>, fee_each_way: f64) -> Result<feeds::crypto::CryptoReport, String> {
+    feeds::crypto::report(&db_path(&app)?, &coin, expected_move, fee_each_way).await
+}
+
+#[tauri::command]
+async fn macro_data(app: AppHandle) -> Result<feeds::catalysts::Macro, String> {
+    Ok(feeds::catalysts::macro_data(&db_path(&app)?).await)
+}
+
+#[tauri::command]
+async fn events_cycle(app: AppHandle, live: bool, other_equity: f64, held: Vec<String>) -> Result<events::Report, String> {
+    let _one = EVENTS.lock().await;
+    let path = db_path(&app)?;
+    events::cycle(&events::Desk { db: &path, live, keys: kalshi_keys()?, other_equity, held }).await
+}
+
+#[tauri::command]
+async fn events_propose(app: AppHandle, ticker: String, probability: f64, reason: String, live: bool, other_equity: f64, held: Vec<String>) -> Result<events::Report, String> {
+    let _one = EVENTS.lock().await;
+    let path = db_path(&app)?;
+    let desk = events::Desk { db: &path, live, keys: kalshi_keys()?, other_equity, held };
+    let market = feeds::kalshi::market(&path, &ticker).await?;
+    let mut report = events::Report::default();
+    let line = events::consider(&desk, &market, probability, &reason, &mut report).await?;
+    if report.changed.is_empty() {
+        report.log.push(line);
+    }
+    Ok(report)
+}
+
+#[tauri::command]
+fn events_state(app: AppHandle) -> Result<events::State, String> {
+    events::state(&db_path(&app)?)
+}
+
+#[tauri::command]
+async fn event_markets(app: AppHandle, series: String) -> Result<Vec<feeds::kalshi::Market>, String> {
+    feeds::kalshi::open_markets(&db_path(&app)?, &series).await
+}
+
+#[tauri::command]
+async fn kalshi_check() -> Result<f64, String> {
+    feeds::kalshi::balance(&kalshi_keys()?.ok_or("Add your Kalshi key ID and private key first.")?).await
+}
+
 // Independent preflight for the reviewed values. Broker credentials remain in the desktop flow.
 #[tauri::command]
 fn live_preflight(notional: f64, cap: f64, quantity: f64, reviewed_at: u64, verdict: String) -> Result<(), String> {
@@ -521,6 +585,13 @@ pub fn run() {
         .manage(bridge::Bridge::default())
         .invoke_handler(tauri::generate_handler![
             live_preflight,
+            crypto_report,
+            macro_data,
+            events_cycle,
+            events_propose,
+            events_state,
+            event_markets,
+            kalshi_check,
             opencode_models,
             opencode_run,
             secret_set,
