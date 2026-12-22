@@ -243,7 +243,7 @@ function KalshiPanel() {
           try { await secrets.set("kalshi.key_id", id.trim()); await secrets.set("kalshi.private_key", pem.trim()); setId(""); setPem(""); setSaved(true); await check(); } catch { setMsg("Could not save to the keychain."); }
         }}>Save and check</button>
         {saved && <><button className="btn" onClick={check}>Check connection</button>
-          <button className="btn ghost" onClick={async () => { await secrets.remove("kalshi.private_key"); await secrets.remove("kalshi.key_id"); store.savePolicy({ ...store.policy(), eventsLive: false }); setSaved(false); setMsg("Removed. Predictions are paper only."); }}>Remove</button></>}
+          <button className="btn ghost" onClick={async () => { await secrets.remove("kalshi.private_key"); await secrets.remove("kalshi.key_id"); store.savePolicy({ ...store.policy(), eventsLive: false, futuresLive: false }); setSaved(false); setMsg("Removed. Predictions are paper only."); }}>Remove</button></>}
         <span role="status">{msg}</span>
       </div>
     </div>

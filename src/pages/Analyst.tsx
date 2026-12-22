@@ -7,7 +7,7 @@ import { autopilot, policySummary, runCycle } from "../lib/agent/autopilot";
 import { readiness } from "../lib/agent/readiness";
 import { tradableProducts } from "../lib/broker/products";
 import { rhPortfolio, robinhood } from "../lib/broker/robinhood";
-import { isDesktop } from "../lib/native";
+import { isDesktop, secrets } from "../lib/native";
 import { openAtLogin } from "../lib/events";
 import { freeModels, isOpenCode } from "../lib/agent/local";
 import { SMALL_ACCOUNT_LIMITS } from "../lib/gate/policy";
@@ -66,6 +66,10 @@ function RunEverything({ s, save }: { s: ReturnType<typeof store.settings>; save
   const [err, setErr] = useState("");
   const on = autopilot.running() && s.autonomy === "autopilot";
   const live = robinhood.state === "connected" && !!s.rhAccount;
+  const [hasKey, setHasKey] = useState(false);
+  const [contracts, setContracts] = useState(store.policy().eventsLive);
+  const [futures, setFutures] = useState(store.policy().futuresLive);
+  useEffect(() => { if (step === "confirm" && isDesktop()) secrets.get("kalshi.key_id").then((k) => setHasKey(!!k), () => setHasKey(false)); }, [step]);
   async function go() {
     setStep("starting");
     setErr("");
@@ -79,6 +83,7 @@ function RunEverything({ s, save }: { s: ReturnType<typeof store.settings>; save
         if (equity == null) throw new Error("Could not read your Robinhood balance. Nothing was started.");
         if (equity <= 200) store.savePolicy({ ...store.policy(), ...SMALL_ACCOUNT_LIMITS });
       }
+      store.savePolicy({ ...store.policy(), events: true, futures: true, eventsLive: live && hasKey && contracts, futuresLive: live && hasKey && futures });
       save(next);
       autopilot.stop();
       autopilot.start();
@@ -97,6 +102,10 @@ function RunEverything({ s, save }: { s: ReturnType<typeof store.settings>; save
         : step === "idle" ? <div className="row"><button className="btn primary" onClick={() => setStep("confirm")}>Run everything automatically</button></div>
         : <div className="note stack">
             <div>{live ? <>This trades <b>real money</b> in Robinhood ••••{s.rhAccount.slice(-4)} without asking you first. You could lose all of it. Balances of $200 or less get the small-account limits, including one high-risk moonshot, and crypto trades and breakouts at any hour.</> : "Robinhood is not connected, so this runs on paper money."}</div>
+            {live && (hasKey ? <>
+              <label className="row"><input type="checkbox" checked={contracts} onChange={(e) => setContracts(e.target.checked)} /> Real money on Kalshi contracts too</label>
+              <label className="row"><input type="checkbox" checked={futures} onChange={(e) => setFutures(e.target.checked)} /> Real money on Kalshi futures too (needs their futures approval)</label>
+            </> : <div className="faint">Contracts and futures run by themselves on paper. For real money, add your Kalshi key in Settings first.</div>)}
             <div className="row">
               <button className={live ? "btn danger" : "btn primary"} disabled={step === "starting"} onClick={go}>{step === "starting" ? "Starting…" : live ? "Start with real money" : "Start on paper"}</button>
               <button className="btn ghost" onClick={() => setStep("idle")}>Cancel</button>

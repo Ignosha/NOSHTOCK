@@ -419,10 +419,9 @@ mod tests {
 
     #[test]
     fn trades_both_directions_only_when_it_pays() {
-        let bars = |slope: f64| (0..200).map(|i| { let f = |i: usize| 100.0 * (1.0 + slope * i as f64) * (1.0 + 0.004 * (i as f64 / 9.0).sin()); let (o, c) = (f(i), f(i + 1)); [i as f64, o, o.max(c) * 1.002, o.min(c) * 0.998, c, 10.0] }).collect::<Vec<Bar>>();
-        let (up, down) = (idea(&bars(0.0004), 0.0026), idea(&bars(-0.0004), 0.0026));
-        assert!(up.as_ref().map_or(true, |i| i.long) && down.as_ref().map_or(true, |i| !i.long));
-        assert!(up.is_some() || down.is_some());
+        let bars = |slope: f64| (0..200).map(|i| { let f = |i: usize| 100.0 * (1.0 + slope * i as f64) * (1.0 + slope * 20.0 * (i as f64 / 9.0).sin()); let (o, c) = (f(i), f(i + 1)); [i as f64, o, o.max(c) * 1.002, o.min(c) * 0.998, c, 10.0] }).collect::<Vec<Bar>>();
+        let (up, down) = (idea(&bars(0.0004), 0.0026).unwrap(), idea(&bars(-0.0004), 0.0026).unwrap());
+        assert!(up.long && !down.long && up.target > up.stop);
         assert_eq!(idea(&bars(0.0004), 0.05), None);
         assert_eq!(idea(&bars(0.0004)[..50], 0.0026), None);
     }
