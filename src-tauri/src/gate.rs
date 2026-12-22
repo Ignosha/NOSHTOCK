@@ -151,13 +151,13 @@ pub fn high_in_range(forecast: f64, sd: f64, kind: &str, floor: Option<f64>, cap
 }
 
 /// The same for a day already under way. `seen` is the highest reading so far,
-/// which hourly reports can miss by about a degree; `rest` is the highest
-/// temperature still forecast.
-pub fn high_today(seen: f64, rest: f64, kind: &str, floor: Option<f64>, cap: Option<f64>) -> Option<f64> {
+/// which hourly reports can miss by about `slack` degrees; `rest` is the highest
+/// temperature still forecast, give or take `sd`.
+pub fn high_today(seen: f64, rest: f64, slack: f64, sd: f64, kind: &str, floor: Option<f64>, cap: Option<f64>) -> Option<f64> {
     if !seen.is_finite() || !rest.is_finite() {
         return None;
     }
-    let at_most = |k: f64| (2.0 * normal_cdf(k + 0.5 - seen) - 1.0).max(0.0) * normal_cdf((k + 0.5 - rest) / 2.0);
+    let at_most = |k: f64| (2.0 * normal_cdf((k + 0.5 - seen) / slack) - 1.0).max(0.0) * normal_cdf((k + 0.5 - rest) / sd);
     let p = match kind {
         "greater" => 1.0 - at_most(floor?),
         "less" => at_most(cap? - 1.0),
@@ -165,6 +165,15 @@ pub fn high_today(seen: f64, rest: f64, kind: &str, floor: Option<f64>, cap: Opt
         _ => return None,
     };
     Some(p.clamp(0.0, 1.0))
+}
+
+/// One probability from several plausible models. Where they disagree about
+/// whether the market is wrong, the market's own price stands, so an edge
+/// exists only when every model sees it.
+pub fn agreed(models: &[f64], market: Option<f64>) -> Option<f64> {
+    let lo = models.iter().copied().reduce(f64::min)?;
+    let hi = models.iter().copied().reduce(f64::max)?;
+    Some(market.unwrap_or((lo + hi) / 2.0).clamp(lo, hi))
 }
 
 /// Abramowitz and Stegun 26.2.17, accurate to about 1e-7.
@@ -280,10 +289,18 @@ mod tests {
         assert!((low + mid + high - 1.0).abs() < 1e-6);
         assert!((high_in_range(f, sd, "greater", Some(79.5), None).unwrap() - 0.5).abs() < 1e-6);
         assert_eq!(high_in_range(f, sd, "greater", None, None), None);
-        let today = |k: &str, a, b| high_today(80.0, 70.0, k, a, b).unwrap();
+        let today = |k: &str, a, b| high_today(80.0, 70.0, 1.0, 2.0, k, a, b).unwrap();
         assert!((today("less", None, Some(79.0)) + today("between", Some(79.0), Some(82.0)) + today("greater", Some(82.0), None) - 1.0).abs() < 1e-6);
         assert!(today("less", None, Some(80.0)) < 1e-6 && today("between", Some(80.0), Some(81.0)) > 0.8);
         assert_eq!(high_in_range(f, sd, "custom", Some(1.0), None), None);
+    }
+
+    #[test]
+    fn an_edge_needs_every_model() {
+        assert_eq!(agreed(&[0.02, 0.19], Some(0.06)), Some(0.06));
+        assert_eq!(agreed(&[0.20, 0.30], Some(0.06)), Some(0.20));
+        assert_eq!(agreed(&[0.02, 0.04], Some(0.30)), Some(0.04));
+        assert_eq!(agreed(&[], Some(0.3)), None);
     }
 
     #[test]

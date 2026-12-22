@@ -88,14 +88,23 @@ pub async fn pass(d: Option<&Desk<'_>>, db: &std::path::Path, r: &mut Report) ->
         None => 1.5,
     };
     let mut farms = vec![];
-    for p in programs.iter().take(15) {
+    // Books are read one by one, so first find the contracts that are cheap on either side.
+    let mut cheap = std::collections::HashSet::new();
+    for batch in programs[..programs.len().min(600)].chunks(100) {
+        let list: Vec<&str> = batch.iter().map(|p| p.ticker.as_str()).collect();
+        let Ok((ms, _)) = kalshi::page(db, &format!("limit=1000&tickers={}", list.join(","))).await else { continue };
+        let low = |x: Option<f64>| x.is_some_and(|x| (0.005..=0.05).contains(&x));
+        cheap.extend(ms.into_iter().filter(|m| m.close - now() > 1800 && (low(m.yes_bid) || low(m.yes_ask.map(|a| 1.0 - a)))).map(|m| m.ticker));
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    for p in programs.iter().filter(|p| cheap.contains(&p.ticker)).take(25) {
         let Ok(book) = kalshi::book(db, &p.ticker).await else { continue };
         if let Some((yes, price, contracts, share)) = plan(&book, p.target, p.discount, budget) {
             farms.push(Farm { ticker: p.ticker.clone(), target: p.target, reward: p.reward, side: events::side(yes).into(), price, contracts, share, status: "eligible".into() });
         }
     }
     farms.sort_by(|a, b| (b.share * b.reward).total_cmp(&(a.share * a.reward)));
-    engine().note("farm", format!("{} programs running, {} we could qualify for", programs.len(), farms.len()));
+    engine().note("farm", format!("{} programs running, {} cheap enough, {} we could qualify for", programs.len(), cheap.len(), farms.len()));
     let bets = events::all(db)?;
     for f in &mut farms {
         if bets.iter().any(|b| b.kind == "farm" && b.ticker == f.ticker && events::active(b)) {

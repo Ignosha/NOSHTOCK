@@ -242,7 +242,7 @@ async fn quotes(db: PathBuf) {
                 r.log.push(e);
             }
             engine().note("maker", maker::pass(d, &mut r).await.unwrap_or_else(|e| e));
-            if now() - farm_at >= 60 {
+            if now() - farm_at >= 120 {
                 farm_at = now();
                 if let Err(e) = liquidity_farmer::pass(Some(d), &db, &mut r).await {
                     engine().note("farm", e);
@@ -476,7 +476,7 @@ mod tests {
         let s = serde_json::to_value(status(&db).unwrap()).unwrap();
         for f in s["feeds"].as_array().unwrap() {
             let name = f["name"].as_str().unwrap();
-            check(name, name == KALSHI || name == shock_watcher::GDELT || f["age_ms"].as_i64().is_some_and(|a| a < 60_000), format!("age {} ms, ping {} ms {}", f["age_ms"], f["latency_ms"], f["note"]));
+            check(name, name == KALSHI || name == shock_watcher::GDELT || f["age_ms"].as_i64().is_some_and(|a| a < 120_000), format!("age {} ms, ping {} ms {}", f["age_ms"], f["latency_ms"], f["note"]));
         }
         for c in s["coins"].as_array().unwrap() {
             check(c["coin"].as_str().unwrap(), c["price"].is_number() && c["share"].is_number(), format!("price {} buyers {} drift {}", c["price"], c["share"], c["drift"]));
@@ -504,6 +504,25 @@ mod tests {
         match liquidity_farmer::pass(None, &db, &mut r).await {
             Ok(()) => println!("     farms {:?}", read(&engine().farms).iter().take(3).collect::<Vec<_>>()),
             Err(e) => check("farming", false, e),
+        }
+        if let Ok(ms) = kalshi::open_markets(&db, "KXBTC15M").await {
+            let bars: Vec<regime::Bar> = engine().live().bars.get("BTC").map(|b| b.iter().rev().take(30).copied().collect()).unwrap_or_default();
+            let (spot, variance) = (engine().live().price(COINBASE, "BTC"), regime::gk_variance(&bars));
+            for m in &ms {
+                let p = spot.zip(variance).and_then(|(s, v)| crypto_lag_sniper::yes_chance(m, s, v / 60.0, m.close - now()));
+                println!("     15-minute model {p:?} against bid {:?} ask {:?}, {}s left, spot {spot:?} strike {:?}", m.yes_bid, m.yes_ask, m.close - now(), m.floor);
+            }
+        }
+        let at = now();
+        match kalshi::page(&db, &format!("limit=1000&mve_filter=exclude&min_close_ts={at}&max_close_ts={}", at + 86_400)).await {
+            Ok((ms, cursor)) => {
+                let mut kinds = BTreeMap::<String, usize>::new();
+                for m in &ms {
+                    *kinds.entry(format!("{}/{}", m.status, m.kind)).or_default() += 1;
+                }
+                println!("     closing within a day: {} on page one, more {}, {kinds:?}", ms.len(), !cursor.is_empty());
+            }
+            Err(e) => check("day list", false, e),
         }
         for s in ["KXBTC15M", "KXBTCD"] {
             match kalshi::open_markets(&db, s).await {

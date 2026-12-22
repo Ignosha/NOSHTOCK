@@ -13,9 +13,9 @@ pub const PAPER_START: f64 = 5.0;
 const MAX_OPEN: usize = 4;
 const MAX_DAILY_LOSS: f64 = 0.10;
 const REST_SECS: i64 = 2 * 3600;
-/// Typical error of a next-day high forecast, in °F. An assumption, which
-/// calibration corrects once 30 predictions have resolved.
-const FORECAST_SD: f64 = 3.0;
+/// How wrong a next-day high forecast can typically be, in °F. Nobody publishes
+/// one number, so every width is tried, with the forecast a degree off either way.
+const FORECAST_SDS: [f64; 5] = [1.5, 2.0, 2.5, 3.0, 3.5];
 
 pub struct Desk<'a> {
     pub db: &'a Path,
@@ -391,14 +391,15 @@ pub async fn weather(path: &Path) -> (Vec<Priced>, Vec<String>) {
             let mut xs = vec![];
             for m in kalshi::open_markets(path, city.series).await? {
                 let Some(day) = kalshi::event_date(&m.event) else { continue };
-                let (p, is_today) = if let Some(high) = catalysts::read_high(&forecast, &day) {
-                    (gate::high_in_range(high, FORECAST_SD, &m.kind, m.floor, m.cap), false)
+                let (models, is_today): (Vec<f64>, bool) = if let Some(high) = catalysts::read_high(&forecast, &day) {
+                    (FORECAST_SDS.iter().flat_map(|sd| [-1.0, 0.0, 1.0].map(|off| (sd, off))).filter_map(|(sd, off)| gate::high_in_range(high + off, *sd, &m.kind, m.floor, m.cap)).collect(), false)
                 } else if let (Some((d, rest, _)), Some(seen)) = (&today, seen) {
-                    (if *d == day { gate::high_today(seen, *rest, &m.kind, m.floor, m.cap) } else { None }, true)
+                    (if *d == day { [(0.5, 1.0), (1.0, 2.0), (1.5, 3.0), (0.5, 3.0), (1.5, 1.0)].iter().filter_map(|(slack, sd)| gate::high_today(seen, *rest, *slack, *sd, &m.kind, m.floor, m.cap)).collect() } else { vec![] }, true)
                 } else {
                     continue;
                 };
-                if let Some(p) = p {
+                let market = m.yes_bid.zip(m.yes_ask).map(|(b, a)| (a + b) / 2.0);
+                if let Some(p) = gate::agreed(&models, market) {
                     xs.push(Priced { series: city.series, market: m, p, today: is_today });
                 }
             }
