@@ -11,7 +11,7 @@
  */
 import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
-import { ANTHROPIC_KEY, API_CLIENT, explainClaude, trimHistory } from "../agent/analyst";
+import { ANTHROPIC_KEY, API_CLIENT, explainClaude, trimHistory } from "../agent/key";
 import { netFetch } from "../http";
 import { bridge, claudeAgent, isDesktop, secrets, type BridgeInfo } from "../native";
 import { store } from "../settings";
