@@ -37,6 +37,7 @@ export default function Crypto({ go }: { go: Nav }) {
   return (
     <div>
       <h1 className="page-title">Crypto</h1>
+      <div className="row">{["XRP-USD","BTC-USD"].map(symbol=><button key={symbol} className="btn sm" onClick={()=>go({page:"symbol",symbol})}>{symbol} →</button>)}</div>
       <p className="page-sub">
         All {dir.data ? dir.data.coins.length.toLocaleString() : "listed"} crypto assets in CoinGecko's public directory, priced live. Click a coin for charts, quant scores and research. Coins marked
         <span className="chip up" style={{ margin: "0 6px" }}>Robinhood</span>

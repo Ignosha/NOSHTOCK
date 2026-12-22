@@ -1,3 +1,4 @@
+import Discovery from "../components/Discovery";
 import WhaleWatch from "../components/WhaleWatch";
 import { useCallback, useMemo, useState } from "react";
 import type { Nav } from "../App";
@@ -66,6 +67,7 @@ export default function Market({ go }: { go: Nav }) {
       </p>
 
       <WhaleWatch/>
+      <Discovery go={go}/>
       <div className="card spread" style={{ marginBottom: 20 }}>
         <div>
           <div className="label">Market sweep</div>
