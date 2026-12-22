@@ -1,36 +1,18 @@
 name: Build desktop app
-
-# Builds installers for macOS, Windows and Linux. Download them from the
-# run's "Artifacts" section. Builds are unsigned: see README → Installing.
 on:
   workflow_dispatch:
   push:
-    branches: [main, "claude/**"]
+    branches: [main]
     paths-ignore: ["**.md"]
 
 permissions:
   contents: read
 
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-latest
-            name: macos-apple-silicon
-            args: --bundles app,dmg
-          - os: macos-latest
-            name: macos-intel
-            target: x86_64-apple-darwin
-            args: --target x86_64-apple-darwin --bundles app,dmg
-          - os: windows-latest
-            name: windows
-            args: --bundles nsis,msi
-          - os: ubuntu-22.04
-            name: linux
-            args: --bundles deb,appimage
-    runs-on: ${{ matrix.os }}
+  universal:
+    name: macOS Universal (Intel + Apple silicon)
+    runs-on: macos-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -39,26 +21,39 @@ jobs:
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-          key: ${{ matrix.name }}
-      - name: System libraries for Tauri
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev pkg-config patchelf
+          key: macos-universal
       - run: npm ci
-      - run: npx tauri build ${{ matrix.args }}
+      - name: Build one universal disk image
+        env:
+          VITE_BUILD_ID: ${{ github.sha }}
+        run: npx tauri build --target universal-apple-darwin --bundles app,dmg
+      - name: Verify the packaged app and prepare the download
+        shell: bash
+        run: |
+          set -euo pipefail
+          images=(src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg)
+          [[ ${#images[@]} == 1 && -f "${images[0]}" ]]
+          image="${images[0]}"
+          hdiutil verify "$image"
+          mountpoint=$(mktemp -d)
+          hdiutil attach "$image" -readonly -nobrowse -mountpoint "$mountpoint"
+          trap 'hdiutil detach "$mountpoint"' EXIT
+          contents="$mountpoint/NOSHTOCK.app/Contents"
+          binary=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$contents/Info.plist")
+          exe="$contents/MacOS/$binary"
+          test -x "$exe"
+          lipo "$exe" -verify_arch x86_64 arm64
+          mkdir installer
+          cp "$image" installer/NOSHTOCK-Universal-Intel-Apple-Silicon.dmg
+          (cd installer && shasum -a 256 *.dmg > SHA256SUMS.txt)
+          echo "Verified $(lipo -archs "$exe") in the packaged application at $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
-          name: NOSHTOCK-${{ matrix.name }}
+          name: NOSHTOCK-macOS-Universal-Intel-Apple-Silicon
+          path: installer/
+          compression-level: 0
           if-no-files-found: error
-          path: |
-            src-tauri/target/release/bundle/dmg/*.dmg
-            src-tauri/target/*/release/bundle/dmg/*.dmg
-            src-tauri/target/release/bundle/nsis/*.exe
-            src-tauri/target/release/bundle/msi/*.msi
-            src-tauri/target/release/bundle/deb/*.deb
-            src-tauri/target/release/bundle/appimage/*.AppImage

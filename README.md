@@ -54,18 +54,9 @@ With an API key instead, Nosh X runs the same tools over the Messages API.
 
 ## Installing a build
 
-Every push builds installers on GitHub (Actions → "Build desktop app" → the latest run → Artifacts):
+Pushes to main that change code and manual runs produce one unsigned Mac installer. In Actions → Build desktop app → Artifacts download **NOSHTOCK-macOS-Universal-Intel-Apple-Silicon**. Unzip it and open the DMG. The build checks both architectures inside the mounted image. SHA256SUMS.txt records the image checksum. The installer has no Developer ID signature or notarization. Verify the build source before installing.
 
-| File | For |
-|---|---|
-| `NOSHTOCK-macos-apple-silicon` / `NOSHTOCK-macos-intel` | `.dmg` for Macs with M-series / Intel chips |
-| `NOSHTOCK-windows` | `.exe` installer (or `.msi`) |
-| `NOSHTOCK-linux` | `.deb` or `.AppImage` |
-
-The builds are not code-signed yet, so the OS warns on first open:
-
-- **macOS**: drag NOSHTOCK to Applications, then run `xattr -dr com.apple.quarantine /Applications/NOSHTOCK.app` once in Terminal (or right-click → Open).
-- **Windows**: SmartScreen → "More info" → "Run anyway".
+Windows and Linux remain available for local builds. See Setup below.
 
 ## Testing Nosh X auto-trading
 
@@ -101,7 +92,7 @@ Then in Settings:
 2. Sign in to Claude Code (`claude`) for Nosh X, or save an API key.
 3. Connect Robinhood (OAuth in your browser) and choose the agentic account. Leave the venue on Paper until you've watched it work.
 
-Build a release binary with `npm run tauri:build`. Linux builds need the WebKitGTK 4.1 development packages.
+For a universal Mac build install both targets with `rustup target add x86_64-apple-darwin aarch64-apple-darwin` and run `npm run tauri:build -- --target universal-apple-darwin`. Build a host binary with `npm run tauri:build`. Linux builds need the WebKitGTK 4.1 development packages.
 
 ## Checks
 
