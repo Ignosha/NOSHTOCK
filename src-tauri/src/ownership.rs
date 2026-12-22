@@ -38,9 +38,23 @@ fn words(name: &str) -> Vec<String> {
     name.to_uppercase().split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty() && !NOISE.contains(w)).map(String::from).collect()
 }
 
-/// Filers shorten names ("INTERNATIONAL BUSINESS MACHS"), so each word may be cut off.
-fn same(a: &[String], b: &[String]) -> bool {
-    !a.is_empty() && a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x == y || (x.len().min(y.len()) >= 3 && (x.starts_with(y.as_str()) || y.starts_with(x.as_str()))))
+/// How well two names match: 2 for the same words or cut-off ones ("MACHS"
+/// for "MACHINES"), 1 when a word only looks like an abbreviation ("MTRS" for
+/// "MOTORS"), 0 for different companies.
+fn likeness(a: &[String], b: &[String]) -> u8 {
+    if a.is_empty() || a.len() != b.len() {
+        return 0;
+    }
+    a.iter().zip(b).map(|(x, y)| {
+        let (short, long) = if x.len() <= y.len() { (x.as_str(), y.as_str()) } else { (y.as_str(), x.as_str()) };
+        let stem = short.strip_suffix('S').unwrap_or(short);
+        if short == long || (stem.len() >= 3 && long.starts_with(stem)) {
+            return 2;
+        }
+        let mut letters = long.chars();
+        let abbreviation = short.len() >= 3 && short.as_bytes()[0] == long.as_bytes()[0] && short.chars().all(|c| letters.any(|l| l == c));
+        u8::from(abbreviation)
+    }).min().unwrap_or(0)
 }
 
 /// Rows of a tab-separated file, by column name.
@@ -88,6 +102,7 @@ pub fn scan(company: &str, submissions: impl Read, covers: impl Read, table: imp
     #[derive(Default)]
     struct Found {
         name: String,
+        likeness: u8,
         value: f64,
         calls: f64,
         puts: f64,
@@ -99,7 +114,8 @@ pub fn scan(company: &str, submissions: impl Read, covers: impl Read, table: imp
         if r[1].len() < 2 || !r[1].as_bytes()[0].eq_ignore_ascii_case(&first.as_bytes()[0]) && !r[1].to_uppercase().starts_with("THE ") {
             return;
         }
-        if !same(&target, &words(r[1])) || !filed.contains_key(r[0]) {
+        let close = likeness(&target, &words(r[1]));
+        if close == 0 || !filed.contains_key(r[0]) {
             return;
         }
         let (value, shares) = (r[3].parse::<f64>().unwrap_or(0.0), r[4].parse::<f64>().unwrap_or(0.0));
@@ -107,6 +123,7 @@ pub fn scan(company: &str, submissions: impl Read, covers: impl Read, table: imp
         if f.name.is_empty() {
             f.name = r[1].into();
         }
+        f.likeness = f.likeness.max(close);
         match r[6].to_uppercase().as_str() {
             "CALL" => f.calls += value,
             "PUT" => f.puts += value,
@@ -119,7 +136,7 @@ pub fn scan(company: &str, submissions: impl Read, covers: impl Read, table: imp
             _ => {} // bonds
         }
     })?;
-    let (cusip, f) = found.into_iter().max_by(|a, b| a.1.value.total_cmp(&b.1.value)).ok_or_else(|| format!("no 13F holdings found for {company}"))?;
+    let (cusip, f) = found.into_iter().max_by(|a, b| a.1.likeness.cmp(&b.1.likeness).then(a.1.value.total_cmp(&b.1.value))).ok_or_else(|| format!("no 13F holdings found for {company}"))?;
     let mut top: Vec<Holder> = f.by.iter().map(|(a, (s, v))| Holder { manager: managers.get(a).cloned().unwrap_or_else(|| a.clone()), shares: *s, value: *v }).collect();
     top.sort_by(|a, b| b.value.total_cmp(&a.value));
     let (holders, shares) = (top.len(), top.iter().map(|h| h.shares).sum());
@@ -199,7 +216,9 @@ mod tests {
 
     #[test]
     fn matches_shortened_names_but_not_neighbours() {
-        let m = |a: &str, b: &str| same(&words(a), &words(b));
+        let score = |a: &str, b: &str| likeness(&words(a), &words(b));
+        let m = |a: &str, b: &str| score(a, b) == 2;
+        assert_eq!((score("GENERAL MOTORS CO", "GENERAL MTRS CO"), score("MICRON TECHNOLOGY", "MICROSOFT TECHNOLOGY")), (1, 0));
         assert!(m("INTERNATIONAL BUSINESS MACHINES CORP", "INTERNATIONAL BUSINESS MACHS"));
         assert!(m("Apple Inc.", "APPLE INC") && m("NVIDIA CORP", "NVIDIA CORPORATION") && m("AMAZON COM INC", "AMAZON COM INC"));
         assert!(!m("Apple Inc.", "APPLE HOSPITALITY REIT INC") && !m("Ford Motor Co", "FORD CREDIT"));
