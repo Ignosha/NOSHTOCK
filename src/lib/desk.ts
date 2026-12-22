@@ -16,6 +16,7 @@ import { computeSignal, type Signal } from "./quant/signals";
 import { readLiquidity } from "./quant/liquidity";
 import { paper } from "./broker/paper";
 import {
+  rhPairs,
   rhBook,
   rhCryptoPositions,
   rhCryptoPrice,
@@ -40,6 +41,7 @@ export interface AccountView {
   readAt: number;
   /** Live only: Robinhood's own breakdown (cash, pending deposits, buying power ...). */
   detail?: RhPortfolio;
+  cryptoRead?: boolean;
 }
 
 export async function readAccount(): Promise<AccountView> {
@@ -63,6 +65,7 @@ export async function readAccount(): Promise<AccountView> {
       ],
       readAt: Date.now(),
       detail: p,
+      cryptoRead: cpos != null,
     };
   }
   const b = paper.book();
@@ -107,6 +110,8 @@ export async function prepare(intent: OrderIntent): Promise<PreparedOrder> {
   if (intent.instrument === "equity" && intent.orderType === "limit" &&
       (!intent.limitPrice || Number(intent.limitPrice.toFixed(2)) !== intent.limitPrice))
     throw new Error("Enter an equity limit in whole cents.");
+  if (intent.instrument === "crypto" && (intent.quantity !== Number(intent.quantity.toFixed(8)) ||
+      !/^[A-Z0-9]{1,15}-USD$/.test(intent.symbol))) throw new Error("Check pair and quantity (up to eight decimals).");
   const scope = store.accountScope(s);
   if (intent.venue !== s.venue) throw new Error("Venue changed. Create a new order.");
   const policy = store.policy();
@@ -166,6 +171,9 @@ export async function prepare(intent: OrderIntent): Promise<PreparedOrder> {
       try {
         if (intent.instrument === "crypto") {
           if (!s.rhRhsAccount) throw new Error("No crypto (rhs) account number; reselect the agentic account in Settings");
+          if (!account?.cryptoRead || !brokerQuote) throw new Error("Missing crypto positions or matching broker quote");
+          const pairs = rhPairs(await robinhood.currencyPairs());
+          if (!pairs.includes(intent.symbol)) throw new Error("Robinhood pair unavailable");
           const r = await robinhood.previewCrypto(cryptoArgs(intent, s.rhRhsAccount));
           const alerts = reviewAlerts(r);
           brokerReview = { alerts, ok: alerts.length === 0 };
@@ -252,7 +260,7 @@ function cryptoArgs(i: OrderIntent, rhs: string): CryptoOrderArgs {
     symbol: i.symbol,
     side: i.side,
     type: i.orderType,
-    quantity: String(Number(i.quantity.toFixed(8))),
+    quantity: i.quantity.toFixed(8).replace(/0+$/, "").replace(/\.$/, ""),
     ...(i.orderType === "limit" && i.limitPrice != null ? { limit_price: String(i.limitPrice) } : {}),
     time_in_force: "gtc",
   };

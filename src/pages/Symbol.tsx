@@ -1,3 +1,6 @@
+import { coinBudget } from "../lib/market/intelligence";
+import { TradeResearch, type Draft } from "../components/TradeResearch";
+import { radar } from "../lib/newsRadar";
 import { budgetShares } from "../lib/broker/budget";
 import { useState } from "react";
 import type { Nav } from "../App";
@@ -256,13 +259,20 @@ function Ticket({ symbol, price, dossier, go }: { symbol: string; price: number 
   const [msg, setMsg] = useState("");
   const settings = store.settings();
   const [budget, setBudget] = useState("");
-  const canBudget = !isCrypto(symbol) && side === "Buy" && type === "Limit";
+  const canBudget = side === "Buy" && type === "Limit";
   const dollars = canBudget && budget !== "";
-  const quantity = dollars ? budgetShares(budget, limit) : Number(qty);
+  const [approved,setApproved]=useState(false);
+  const [draft,setDraft]=useState<Draft>();
+  const current = (d:Draft) => d.symbol===symbol && d.scope===store.accountScope(store.settings()) &&
+    Date.now()>=d.at && Date.now()-d.at<=120000 && (d.source==="breakout" || radar()?.rows.some(r=>r.symbol===symbol&&r.action===d.side.toUpperCase()));
+  const quantity = dollars ? (isCrypto(symbol)?coinBudget:budgetShares)(budget, limit) : Number(qty);
   const est = price != null && quantity > 0 ? quantity * (type === "Limit" && limit ? Number(limit) : price) : null;
   const sizing = dossier?.sizing;
 
   async function review() {
+    if(draft && (!current(draft)||side!==draft.side||type!=="Limit")){
+      setMsg("Signal changed or expired. Clear the draft and reanalyze.");return;
+    }
     setBusy(true);
     setMsg("");
     try {
@@ -279,7 +289,8 @@ function Ticket({ symbol, price, dossier, go }: { symbol: string; price: number 
         limitPrice: type === "Limit" ? Number(limit) : null,
         estPrice: price ?? 0,
       });
-      setPrep(p);
+      if(draft && !current(draft)) throw Error("Research expired during review.");
+      setApproved(false);setPrep(p);
     } catch (e) {
       setMsg((e as Error).message);
     } finally {
@@ -288,11 +299,16 @@ function Ticket({ symbol, price, dossier, go }: { symbol: string; price: number 
   }
 
   async function submit(override: boolean) {
-    if (!prep) return;
+    if (!prep || busy) return;
+    if(draft&&!current(draft)){setPrep(null);setMsg("Research expired. Reanalyze.");return;}
+    const order=prep.decision.intent;
+    if(order.venue==="robinhood" && !approved)return;
+    if(draft&&!current(draft)){setPrep(null);setMsg("Signal expired during confirmation.");return;}
     setBusy(true);
     try {
     const r = await execute(prep, { override, by: "person", stop: sizing?.stop ?? null, target: sizing?.target ?? null });
     setMsg(r.message);
+    if(draft){setDraft(undefined);setQty("");setBudget("");setLimit("");}
     } catch {
       setMsg("Order status unknown. Check the account before placing another order.");
     }
@@ -303,10 +319,16 @@ function Ticket({ symbol, price, dossier, go }: { symbol: string; price: number 
   return (
     <div className="ticket stack" style={{ gap: 12 }}>
       <div className="spread"><h3 className="h3">Trade</h3>{settings.venue === "paper" ? <span className="chip up">Paper · simulated cash</span> : <span className="chip down">Live · Robinhood · real money</span>}</div>
+      {draft ? <div className="note">Research draft · {draft.side} {symbol} · enter size and limit. Expires within two minutes.
+        <button className="btn sm" disabled={busy} onClick={()=>{setDraft(undefined);setQty("");setBudget("");setPrep(null);setMsg("");}}>Clear draft</button>
+      </div> : <TradeResearch symbol={symbol} locked={busy||!!prep} open={d=>{
+        if(!current(d)){setMsg("Signal expired. Analyze again.");return;}
+        setDraft(d);setSide(d.side);setType("Limit");setQty("");setBudget("");setLimit("");setMsg("");
+      }}/>}
       <fieldset disabled={busy || !!prep} className="stack" style={{border:0, margin:0, padding:0, minWidth:0}}>
-      <Seg value={side} options={["Buy", "Sell"] as const} onChange={(v) => { setSide(v); setPrep(null); }} toneClass={side === "Buy" ? "tone-up" : "tone-down"} />
-      <div className="line"><span>Order type</span><Seg value={type} options={["Market", "Limit"] as const} onChange={(v) => { setType(v); setPrep(null); }} /></div>
-      {!isCrypto(symbol) && side === "Buy" && <button className="btn sm" onClick={() => {
+      {!draft && <Seg value={side} options={["Buy", "Sell"] as const} onChange={(v) => { setSide(v); setPrep(null); }} toneClass={side === "Buy" ? "tone-up" : "tone-down"} />}
+      {!draft && <div className="line"><span>Order type</span><Seg value={type} options={["Market", "Limit"] as const} onChange={(v) => { setType(v); setPrep(null); }} /></div>}
+      {side === "Buy" && <button className="btn sm" onClick={() => {
         if (dollars) { setBudget(""); setQty(""); }
         else { setType("Limit"); setBudget("0"); setQty(""); }
       }}>{dollars ? "Switch to shares" : "Buy by dollar budget · limit order"}</button>}
@@ -324,7 +346,7 @@ function Ticket({ symbol, price, dossier, go }: { symbol: string; price: number 
         </div>
       )}
       </fieldset>
-      {dollars && <div className="faint">Enter a limit price with up to two decimals. Shares round down. Fees excluded. Fractional orders require broker support.</div>}
+      {dollars && <div className="faint">Limit precision · {isCrypto(symbol)?"up to eight decimals":"up to two decimals"}. Quantity rounds down. Fees excluded. Fractional orders require broker support.</div>}
       <div className="line"><span>Market price</span><span className="num">{fmt.usd(price)}</span></div>
       <div className="line"><span className="serif" style={{ fontSize: 18 }}>Estimated {side === "Buy" ? "cost" : "credit"}</span><span className="num" style={{ fontSize: 16 }}>{fmt.usd(est)}</span></div>
       <div className="line"><span>Order cap</span><span>{fmt.usd(store.policy().maxOrderNotional)}</span></div>
@@ -349,7 +371,9 @@ function Ticket({ symbol, price, dossier, go }: { symbol: string; price: number 
             <RuleTable rules={prep.decision.rules} />
           </details>
           <div className="receipt">receipt {prep.decision.receipt}</div>
-          {prep.decision.verdict === "GO" && <button className={`btn ${side === "Buy" ? "buy" : "sell"}`} disabled={busy} onClick={() => submit(false)}>Submit {settings.venue === "paper" ? "paper " : ""}order</button>}
+          {draft&&<details><summary>Research behind this order</summary>{draft.evidence.map((x,i)=><p key={i}>{x}</p>)}</details>}
+          {prep.decision.verdict==="GO"&&prep.decision.intent.venue==="robinhood"&&<label><input type="checkbox" checked={approved} onChange={e=>setApproved(e.target.checked)}/> I confirm real funds · account ending {settings.rhAccount.slice(-4)} · {isCrypto(symbol)?"good until cancelled":"day order"}</label>}
+          {prep.decision.verdict === "GO" && <button className={`btn ${side === "Buy" ? "buy" : "sell"}`} disabled={busy||(prep.decision.intent.venue==="robinhood"&&!approved)} onClick={() => submit(false)}>Submit {settings.venue === "paper" ? "paper " : ""}order</button>}
           {prep.decision.verdict === "HOLD" && prep.decision.intent.venue === "paper" && (
             <button className="btn" disabled={busy} onClick={() => submit(true)}>Override HOLD and submit</button>
           )}
@@ -365,3 +389,4 @@ function Ticket({ symbol, price, dossier, go }: { symbol: string; price: number 
     </div>
   );
 }
+

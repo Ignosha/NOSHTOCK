@@ -407,7 +407,7 @@ export function rhPortfolio(reply: any): RhPortfolio {
 export function rhCryptoPrice(reply: any, pair: string): number | null {
   const rows = listOf(rhData(reply), ["results", "quotes"]).map((r: any) => r?.quote ?? r);
   const want = pair.toUpperCase().replace("-", "");
-  const row = rows.find((q: any) => String(q?.symbol ?? "").toUpperCase().replace("-", "") === want) ?? (rows.length === 1 ? rows[0] : null);
+  const row = rows.find((q: any) => String(q?.symbol ?? "").toUpperCase().replace("-", "") === want) ?? null;
   if (!row) return null;
   return findNumber(row, ["mark_price", "price", "last_trade_price"]);
 }
@@ -426,7 +426,7 @@ export function rhCryptoPositions(reply: any): { symbol: string; quantity: numbe
 
 export function rhPairs(reply: any): string[] {
   return listOf(rhData(reply), ["currency_pairs", "results", "pairs"])
-    .filter((p: any) => p && (p.tradability ?? "tradable") === "tradable")
+    .filter((p: any) => p && p.tradability === "tradable")
     .map((p: any) => String(p.symbol ?? `${p.asset_currency?.code}-USD`).toUpperCase());
 }
 
