@@ -15,6 +15,7 @@
     {
       "identifier": "http:default",
       "allow": [
+        { "url": "http://127.0.0.1:11434/api/generate" },
         { "url": "https://query1.finance.yahoo.com/*" },
         { "url": "https://query2.finance.yahoo.com/*" },
         { "url": "https://cdn.cboe.com/*" },

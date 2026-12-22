@@ -69,3 +69,18 @@ export function matchOrder(id:string, orders:any[]) {
     o.cumulative_quantity==null || o.cumulative_quantity==="" || (o.state==="filled" && filled!==requested)) return "Unverified";
   return String(o.state ?? "unknown")+" · "+filled+" / "+requested;
 }
+
+// Cap each simulated allocation by a position ceiling, average turnover and a
+// per-name loss budget under a two-daily-standard-deviation adverse scenario.
+export function riskBudget(bars:Bar[], capital:number, weight:number, vol:number, maxPosition:number, maxParticipation:number){
+  const recent=bars.slice(-20);
+  const price=recent.at(-1)?.c;
+  if(!price || recent.length<20 || recent.some(b=>!Number.isFinite(b.v)||b.v<=0)) return null;
+  const turnover=recent.reduce((s,b)=>s+b.c*b.v,0)/20;
+  const adverse=Math.max(.01,2*vol/Math.sqrt(252));
+  const allowed=Math.min(capital*weight,capital*maxPosition,capital*.005/adverse,turnover*maxParticipation);
+  if(!Number.isFinite(allowed)||allowed<0) return null;
+  const peak=Math.max(...bars.slice(-63).map(b=>b.c));
+  const decline=price/peak-1;
+  return {decline,shares:Math.floor(allowed/price),adverse};
+}

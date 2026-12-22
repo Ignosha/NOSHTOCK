@@ -27,3 +27,15 @@ it("never infers a fill from an acknowledgement or inconsistent quantities",()=>
   expect(matchOrder("a",[{...o,state:"partially_filled"}])).toContain("4 / 10");
   expect(matchOrder("a",[])).toBe("Unverified");
 });
+import {positionsCsv,ownershipCsv} from "../src/lib/quant/imports";
+it("combines duplicate long positions and rejects malformed holdings",()=>{
+  expect(positionsCsv("symbol,quantity,price\nA,1,2\nA,1,2\nB,2,2")[0].weight).toBe(.5);
+  expect(()=>positionsCsv("symbol,quantity,price\nA,-1,3")).toThrow();
+  expect(ownershipCsv("manager,symbol,prior,current\nFund,XYZ,40,20")[0].change).toBe(-20);
+});
+import {riskBudget} from "../src/lib/quant/lab";
+it("caps simulated allocations and avoids inventing liquidity",()=>{
+  expect(riskBudget(bars,5,1,.2,.1,.01)?.shares).toBe(0);
+  expect(riskBudget(bars,5000000,1,.2,.1,.01)?.shares).toBeLessThan(11);
+  expect(riskBudget([],5,1,.2,.1,.01)).toBeNull();
+});

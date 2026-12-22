@@ -415,3 +415,14 @@ body { background:
   .roll-track { transition: none !important; }
   .chart-line, .chart-area { clip-path: none !important; }
 }
+
+/* Preserve room for the venue and kill switch at laptop widths. */
+@media(max-width:1370px){
+  .topnav { gap:8px; padding-inline:12px; }
+  .topnav .search { width:clamp(110px,13vw,180px); min-width:80px; }
+  .topnav .navlinks .navlink { padding-inline:6px; white-space:nowrap; }
+}
+@media(max-width:1180px){
+  .topnav .brand span:last-child { display:none; }
+  .topnav .navlinks .navlink { font-size:12px; padding-inline:5px; }
+}
