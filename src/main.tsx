@@ -1,4 +1,5 @@
 import "./urlCompat"; // Must run before any SDK evaluates.
+import "./strictSchemas";
 import React from "react";
 import ReactDOM from "react-dom/client";
 

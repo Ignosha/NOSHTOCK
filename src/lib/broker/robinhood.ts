@@ -19,6 +19,18 @@ const S_CLIENT = "robinhood.mcp.client";
 const S_TOKENS = "robinhood.mcp.tokens";
 
 class DeskOAuthProvider implements OAuthClientProvider {
+  private nonce = "";
+  state() {
+    this.nonce = crypto.randomUUID();
+    return this.nonce;
+  }
+  verifyCallback(cb: OAuthCallback) {
+    const expected = this.nonce;
+    this.nonce = "";
+    if (cb.error || !cb.code) throw new Error(cb.error === "timed out" ? "Sign-in timed out. Try again." : "Robinhood sign-in was not completed. Try again.");
+    if (!expected || cb.state !== expected) throw new Error("Sign-in response did not match this session. Try again.");
+    return cb.code;
+  }
   private verifier = "";
   pendingCallback: Promise<OAuthCallback> | null = null;
 
@@ -115,11 +127,25 @@ export class RobinhoodMcp {
   }
 
   async connect(): Promise<void> {
+    if (this.state === "connecting" || this.state === "awaiting-browser") throw new Error("Sign-in already in progress.");
+    if (this.state === "connected") return;
     this.set("connecting");
-    const [{ Client }, { StreamableHTTPClientTransport }, { UnauthorizedError }] = await Promise.all([
+    this.tools = [];
+    try {
+      await this.startSession();
+    } catch (err) {
+      this.provider.pendingCallback = null;
+      this.set("error", err instanceof Error ? err.message : "Robinhood sign-in failed. Try again.");
+      throw err;
+    }
+  }
+
+  private async startSession() {
+    const [{ Client }, { StreamableHTTPClientTransport }, { UnauthorizedError }, { CfWorkerJsonSchemaValidator }] = await Promise.all([
       import("@modelcontextprotocol/sdk/client/index.js"),
       import("@modelcontextprotocol/sdk/client/streamableHttp.js"),
       import("@modelcontextprotocol/sdk/client/auth.js"),
+      import("@modelcontextprotocol/sdk/validation/cfworker"),
     ]).catch((error) => {
       this.set("error", "Unable to load Robinhood connection tools.");
       throw error;
@@ -128,35 +154,39 @@ export class RobinhoodMcp {
       authProvider: this.provider,
       fetch: netFetch as any,
     });
-    const client = new Client({ name: "noshtock-desk", version: "0.1.0" });
+    const client = new Client({ name: "noshtock-desk", version: "0.1.0" }, {
+      jsonSchemaValidator: new CfWorkerJsonSchemaValidator(),
+    });
+    const initial = transport();
     try {
-      await client.connect(transport());
-    } catch (e) {
-      if (!(e instanceof UnauthorizedError)) {
-        this.set("error", (e as Error).message);
-        throw e;
+      try {
+        await client.connect(initial);
+      } catch (e) {
+        if (!(e instanceof UnauthorizedError)) {
+          this.set("error", (e as Error).message);
+          throw e;
+        }
+        // First sign-in (or expired refresh): finish the browser flow.
+        this.set("awaiting-browser");
+        const pending = this.provider.pendingCallback;
+        if (!pending) {
+          this.set("error", "Sign-in did not start");
+          throw e;
+        }
+        const cb = await pending;
+        this.provider.pendingCallback = null;
+        await initial.finishAuth(this.provider.verifyCallback(cb));
+        this.set("connecting");
+        await client.connect(transport());
       }
-      // First sign-in (or expired refresh): finish the browser flow.
-      this.set("awaiting-browser");
-      const pending = this.provider.pendingCallback;
-      if (!pending) {
-        this.set("error", "Sign-in did not start");
-        throw e;
-      }
-      const cb = await pending;
-      this.provider.pendingCallback = null;
-      if (!cb.code) {
-        this.set("error", cb.error ?? "Sign-in was not completed");
-        throw new Error(cb.error ?? "Sign-in was not completed");
-      }
-      const t = transport();
-      await t.finishAuth(cb.code);
-      await client.connect(transport());
+      const list = await client.listTools();
+      this.tools = list.tools.map((t) => ({ name: t.name, description: t.description ?? "" }));
+      this.client = client;
+      this.set("connected");
+    } catch (error) {
+      await client.close().catch(() => undefined);
+      throw error;
     }
-    this.client = client;
-    const list = await client.listTools();
-    this.tools = list.tools.map((t) => ({ name: t.name, description: t.description ?? "" }));
-    this.set("connected");
   }
 
   async disconnect(forget = false) {
