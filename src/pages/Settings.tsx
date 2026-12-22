@@ -232,7 +232,9 @@ export default function Settings() {
 
   return (
     <div className="stack" style={{ gap: 30 }}>
-      <h1 className="page-title">Settings</h1>
+      <div className="spread"><h1 className="page-title">Settings</h1>
+        <span className="faint mono">{import.meta.env.VITE_BUILD_ID ? "macOS Universal · " + import.meta.env.VITE_BUILD_ID.slice(0, 10) : "Local / preview build"}</span>
+      </div>
       {!isDesktop() && <Unfilled why="keychain, ledger and broker features need the desktop app (npm run tauri:dev)" />}
 
       <RobinhoodPanel s={s} save={save} />
