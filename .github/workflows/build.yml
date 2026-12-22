@@ -1,6 +1,12 @@
 name: Build desktop app
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: macOS host for the universal build
+        type: choice
+        default: macos-15
+        options: [macos-15, macos-26, macos-26-intel]
   push:
     branches: [main]
     paths-ignore: ["**.md"]
@@ -11,7 +17,7 @@ permissions:
 jobs:
   universal:
     name: macOS Universal (Intel + Apple silicon)
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
