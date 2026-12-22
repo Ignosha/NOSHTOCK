@@ -7,6 +7,8 @@ import { autopilot, policySummary, runCycle } from "../lib/agent/autopilot";
 import { readiness } from "../lib/agent/readiness";
 import { tradableProducts } from "../lib/broker/products";
 import { rhPortfolio, robinhood } from "../lib/broker/robinhood";
+import { isDesktop } from "../lib/native";
+import { openAtLogin } from "../lib/events";
 import { freeModels, isOpenCode } from "../lib/agent/local";
 import { SMALL_ACCOUNT_LIMITS } from "../lib/gate/policy";
 import { readAccount } from "../lib/desk";
@@ -51,6 +53,13 @@ function WillItTrade({ s }: { s: ReturnType<typeof store.settings> }) {
   );
 }
 
+function AtLogin() {
+  const [on, setOn] = useState<boolean | null>(null);
+  useEffect(() => { if (isDesktop()) openAtLogin(null).then(setOn, () => undefined); }, []);
+  if (on == null) return null;
+  return <label className="row"><input type="checkbox" checked={on} onChange={(e) => openAtLogin(e.target.checked).then(setOn, () => undefined)} /> Open at login, so it carries on after a restart</label>;
+}
+
 /** One confirmed step from set-up to running. It never starts live trading without the person pressing the second button. */
 function RunEverything({ s, save }: { s: ReturnType<typeof store.settings>; save: (p: Partial<ReturnType<typeof store.settings>>) => void }) {
   const [step, setStep] = useState<"idle" | "confirm" | "starting">("idle");
@@ -87,13 +96,14 @@ function RunEverything({ s, save }: { s: ReturnType<typeof store.settings>; save
       {on ? <div className="row"><button className="btn danger" onClick={() => { autopilot.stop(); save({ autonomy: "observe" }); }}>Stop everything</button></div>
         : step === "idle" ? <div className="row"><button className="btn primary" onClick={() => setStep("confirm")}>Run everything automatically</button></div>
         : <div className="note stack">
-            <div>{live ? <>This trades <b>real money</b> in Robinhood ••••{s.rhAccount.slice(-4)} without asking you first. You could lose all of it. Balances of $200 or less get the small-account limits, including one high-risk moonshot and crypto trades at any hour.</> : "Robinhood is not connected, so this runs on paper money."}</div>
+            <div>{live ? <>This trades <b>real money</b> in Robinhood ••••{s.rhAccount.slice(-4)} without asking you first. You could lose all of it. Balances of $200 or less get the small-account limits, including one high-risk moonshot, and crypto trades and breakouts at any hour.</> : "Robinhood is not connected, so this runs on paper money."}</div>
             <div className="row">
               <button className={live ? "btn danger" : "btn primary"} disabled={step === "starting"} onClick={go}>{step === "starting" ? "Starting…" : live ? "Start with real money" : "Start on paper"}</button>
               <button className="btn ghost" onClick={() => setStep("idle")}>Cancel</button>
             </div>
           </div>}
-      <span className="faint">Your Mac must stay awake with the app open. To open it at login, add NOSHTOCK in System Settings → General → Login Items.</span>
+      <AtLogin />
+      <span className="faint">While it runs, closing the window only hides it and the Mac will not idle to sleep. Closing the lid still sleeps. Cmd+Q stops it and pulls resting Kalshi orders.</span>
     </section>
   );
 }

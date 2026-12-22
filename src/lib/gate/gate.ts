@@ -30,7 +30,7 @@ export interface RuleResult {
 export interface OrderIntent {
   id: string;
   createdAt: number;
-  origin: "analyst" | "person" | "exit-rule" | "rules" | "core" | "moonshot";
+  origin: "analyst" | "person" | "exit-rule" | "rules" | "core" | "moonshot" | "breakout";
   venue: "paper" | "robinhood";
   instrument: "equity" | "option" | "crypto";
   symbol: string;
@@ -64,6 +64,8 @@ export interface GateContext {
   badNews?: string | null;
   /** Native crypto readings; null when they could not be taken. */
   cryptoChecks?: { id: string; label: string; value: string; limit: string; ok: boolean; reason: string }[] | null;
+  /** Why the live feeds stopped new orders; null when healthy; undefined when not read. */
+  feedHalt?: string | null;
   /** Next earnings report, YYYY-MM-DD, when known. */
   earnings?: string | null;
   /** Inside the automatic buying hours; null when the hours are unknown. */
@@ -100,6 +102,7 @@ export function evaluateRules(intent: OrderIntent, ctx: GateContext, now = Date.
   const notional = notionalOf(intent);
   const core = intent.origin === "core";
   const moon = intent.origin === "moonshot";
+  const breakout = intent.origin === "breakout";
   const maxWeight = core ? p.corePct + 0.02 : moon ? p.moonshotPct : intent.instrument === "crypto" && p.cryptoPct > 0 ? p.cryptoPct : p.maxPositionPct;
   const minPrice = moon ? 1 : p.minPrice;
   const maxVol = moon ? Math.max(2.5, p.maxAnnualVol) : p.maxAnnualVol;
@@ -110,6 +113,10 @@ export function evaluateRules(intent: OrderIntent, ctx: GateContext, now = Date.
   r.push(ctx.killSwitch
     ? rule("kill", "Kill switch", "ENGAGED", "off", "NO-GO", "Trading is halted from the desk.")
     : rule("kill", "Kill switch", "off", "off", "GO", "Trading enabled."));
+
+  if (opening && ctx.feedHalt !== undefined) r.push(ctx.feedHalt
+    ? rule("feeds", "Live feeds", "down", "connected", intent.origin === "person" ? "HOLD" : "NO-GO", ctx.feedHalt)
+    : rule("feeds", "Live feeds", "connected", "connected", "GO", "The exchange streams are current."));
 
   // 2. Symbol lists
   const sym = intent.symbol.toUpperCase();
@@ -225,12 +232,13 @@ export function evaluateRules(intent: OrderIntent, ctx: GateContext, now = Date.
       ? rule("price", "Minimum price", usd(px), `≥ ${usd(minPrice)}`, "GO", "Not a penny stock.")
       : rule("price", "Minimum price", usd(px), `≥ ${usd(minPrice)}`, "NO-GO", "Below the minimum price."));
     const s = ctx.signal;
-    if (core) r.push(rule("score", "Quant composite", String(s?.composite ?? "unfilled"), "any", "SKIP", "The core is held through all conditions."));
+    if (breakout) r.push(rule("score", "Quant composite", String(s?.composite ?? "unfilled"), "any", "SKIP", "A breakout is judged on five-minute volume, not the daily model."));
+    else if (core) r.push(rule("score", "Quant composite", String(s?.composite ?? "unfilled"), "any", "SKIP", "The core is held through all conditions."));
     else if (!s || s.composite == null) r.push(rule("score", "Quant composite", "unfilled", `≥ ${minScore}`, "HOLD", "Not enough history to score."));
     else r.push(s.composite >= minScore
       ? rule("score", "Quant composite", String(s.composite), `≥ ${minScore}`, "GO", `Model stance ${s.stance}.`)
       : rule("score", "Quant composite", String(s.composite), `≥ ${minScore}`, intent.origin === "person" ? "HOLD" : "NO-GO", "The model does not support this entry."));
-    if (s?.vol20 != null) r.push(s.vol20 <= maxVol
+    if (s?.vol20 != null && !breakout) r.push(s.vol20 <= maxVol
       ? rule("vol", "Realised volatility", pct(s.vol20, 0), `≤ ${pct(maxVol, 0)}`, "GO", "Volatility within tolerance.")
       : rule("vol", "Realised volatility", pct(s.vol20, 0), `≤ ${pct(maxVol, 0)}`, "HOLD", "Too volatile for the policy."));
     if (intent.origin === "analyst") {
@@ -335,6 +343,7 @@ export async function decide(intent: OrderIntent, ctx: GateContext, now = Date.n
     brokerReview: ctx.brokerReview,
     badNews: ctx.badNews ?? null,
     earnings: ctx.earnings ?? null,
+    feedHalt: ctx.feedHalt ?? null,
     cryptoChecks: ctx.cryptoChecks ?? null,
     inWindow: ctx.inWindow ?? null,
     openMoonshots: ctx.openMoonshots ?? 0,

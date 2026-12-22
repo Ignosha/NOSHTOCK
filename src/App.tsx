@@ -16,6 +16,7 @@ import SymbolPage from "./pages/Symbol";
 import Options from "./pages/Options";
 import Futures from "./pages/Futures";
 import Predictions from "./pages/Predictions";
+import { TelemetryBar } from "./components/DeskTelemetry";
 import Crypto from "./pages/Crypto";
 import Transfers from "./pages/Transfers";
 import Analyst from "./pages/Analyst";
@@ -348,6 +349,7 @@ export default function App() {
         {winbtns}
       </header>
       <Tape go={setRoute} />
+      <TelemetryBar open={() => setRoute({ page: "predictions" })} />
       <main className="main">
         <div className="page-in" key={route.page + ("symbol" in route ? route.symbol ?? "" : "")}>
           {!isDesktop() && (

@@ -33,3 +33,11 @@ export function exitReason(i: ExitInput): string {
   if (!moon && i.stance === "AVOID") return `model turned AVOID (${i.composite})`;
   return "";
 }
+
+/** Fast exits for a volume breakout: a tight trailing stop, and half off at +4%. */
+export function breakoutExit(i: { price: number; avgCost: number; high: number; atr5: number; took: boolean }): { sell: "all" | "half"; why: string } | null {
+  const stop = Math.max(i.high, i.avgCost) - 1.5 * i.atr5;
+  if (i.price <= stop) return { sell: "all", why: `breakout stop ${stop.toPrecision(6)} hit` };
+  if (!i.took && i.price >= i.avgCost * 1.04) return { sell: "half", why: "breakout is up 4%" };
+  return null;
+}

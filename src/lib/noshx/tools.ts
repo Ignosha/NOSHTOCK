@@ -14,7 +14,7 @@ import { allCoins, marketsFor, marketsPage } from "../market/crypto";
 import { getDaily, getQuote, news, search } from "../market/yahoo";
 import { nativeLedger } from "../native";
 import { computeSignal } from "../quant/signals";
-import { cryptoReport, eventMarkets, eventsState, macroData, proposeEvent } from "../events";
+import { cryptoReport, engineStatus, eventMarkets, eventsState, macroData, proposeEvent } from "../events";
 import { store } from "../settings";
 import { addLesson, loadMemory, memoryBrief, scorecard } from "./memory";
 
@@ -126,6 +126,12 @@ export const DESK_TOOLS: DeskTool[] = [
     description: "Open Kalshi contracts in one series with live bid and ask, for example KXHIGHMIA (Miami daily high), KXFED or KXCPI. Also returns the latest official CPI, fed funds and unemployment.",
     schema: z.object({ series: z.string().min(2).max(40) }),
     run: async ({ series }) => ({ markets: (await eventMarkets(series)).slice(0, 60), macro: await macroData() }),
+  },
+  {
+    name: "get_desk_telemetry",
+    description: "The always-on engine: feed health, whether new orders are stopped and why, market state per coin, order book pressure, lead-lag, slippage, and the opportunities it has found.",
+    schema: z.object({}),
+    run: async () => engineStatus(),
   },
   {
     name: "get_event_record",

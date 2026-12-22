@@ -1,6 +1,9 @@
 import { Section, Unfilled, fmt, useAsync } from "../components/ui";
 import { eventsLive, eventsState, macroData } from "../lib/events";
 import { store } from "../lib/settings";
+import DeskTelemetry from "../components/DeskTelemetry";
+import IncentiveTracker from "../components/IncentiveTracker";
+import OpportunityRadar from "../components/OpportunityRadar";
 
 const pct = (x: number | null | undefined) => (x == null ? "—" : `${(x * 100).toFixed(0)}%`);
 
@@ -10,7 +13,7 @@ export default function Predictions() {
   const macro = useAsync(macroData, [], 600_000);
   const s = st.data;
   const policy = store.policy();
-  const open = s?.bets.filter((b) => b.won == null && b.state !== "cancelled") ?? [];
+  const open = s?.bets.filter((b) => b.won == null && b.state !== "cancelled" && b.state !== "closed") ?? [];
   const done = s?.bets.filter((b) => b.won != null) ?? [];
   return (
     <div className="stack" style={{ gap: 24 }}>
@@ -19,6 +22,9 @@ export default function Predictions() {
         <p className="page-sub">Kalshi event contracts, priced from official data and by Nosh X. {eventsLive() ? "Live: real orders on your Kalshi account." : "Paper: real market prices, simulated money."}</p>
       </div>
       {st.error && <Unfilled why={String(st.error)} />}
+      <OpportunityRadar />
+      <IncentiveTracker />
+      <DeskTelemetry />
       <div className="grid cols-2">
         <Section title="Calibration" aside={<span className="faint">{s?.resolved ?? 0} resolved</span>}>
           <div className="line"><span>Brier score, last 30</span><span className="num">{s?.brier?.toFixed(3) ?? "—"}</span></div>

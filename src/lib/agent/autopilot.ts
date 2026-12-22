@@ -23,19 +23,20 @@ import { execute, prepare, readAccount, type AccountView, type PreparedOrder } f
 import { getChain, daysToExpiry } from "../market/cboe";
 import { getDaily, getQuote, sessionOpen } from "../market/yahoo";
 import { atr as atrOf } from "../quant/indicators";
-import { exitReason } from "../quant/exits";
+import { breakoutExit, exitReason } from "../quant/exits";
 import { fitQuantity, largestOrder, MIN_FRACTIONAL_ORDER_USD } from "../quant/fit";
 import { blocks, checkNews } from "./newsGuard";
 import { insidersFirst } from "./insiders";
 import { inBuyWindow, regime } from "./marketState";
-import { runEvents } from "../events";
+import { engineStatus, onEngine, runEvents, syncEngine } from "../events";
+import { rhPairs, robinhood } from "../broker/robinhood";
 import { CORE_SYMBOL, marks } from "./sleeves";
 import { computeSignal, sizePosition } from "../quant/signals";
 import { nativeLedger } from "../native";
 import { paper } from "../broker/paper";
 import { store } from "../settings";
 import type { OrderIntent } from "../gate/gate";
-import type { Policy } from "../gate/policy";
+import { orderCap, type Policy } from "../gate/policy";
 
 export interface QueueItem {
   id: string;
@@ -57,7 +58,10 @@ export interface LogLine {
 let queue: QueueItem[] = [];
 let log: LogLine[] = [];
 let timer: ReturnType<typeof setInterval> | null = null;
-let guard: ReturnType<typeof setInterval> | null = null;
+let nextCycle = 0;
+let nextGuard = 0;
+let exiting = false;
+let fast = false;
 let busy = false;
 let lastMemo = "";
 const listeners = new Set<() => void>();
@@ -80,6 +84,7 @@ export function policySummary(p: Policy): string {
     `entries need quant composite ≥ ${p.minCompositeScore} and analyst conviction ≥ ${p.minConviction}`,
     `min price $${p.minPrice}, max realised vol ${(p.maxAnnualVol * 100).toFixed(0)}%`,
     `options ${p.allowOptions ? `enabled (long only, DTE ≥ ${p.minDte}, OI ≥ ${p.minOpenInterest})` : "disabled"}`,
+    `arbitrage, lag, tail, spread and incentive orders on Kalshi are run by the engine, not by you`,
     `event contracts ${p.events ? (p.eventsLive ? "on, live when Autopilot is live" : "on, paper only") : "off"}`,
     `growth core ${(p.corePct * 100).toFixed(0)}% in SPY and moonshots up to ${(p.moonshotPct * 100).toFixed(0)}% are run by the desk, not by you`,
     `short selling ${p.allowShort ? "allowed" : "disabled"}`,
@@ -133,8 +138,103 @@ async function send(intent: OrderIntent, stop: number | null, target: number | n
   return item;
 }
 
+/** The order cap follows the account, so wins compound and losses shrink the next bet. */
+function resize(acct: AccountView) {
+  const p = store.policy();
+  const cap = orderCap(p, acct.equity);
+  if (Math.abs(cap / p.maxOrderNotional - 1) < 0.05) return;
+  store.savePolicy({ ...p, maxOrderNotional: cap });
+  say("info", `Order cap is now $${cap.toFixed(2)}, following the account.`);
+}
+
+async function renew(acct?: AccountView | null) {
+  const list = robinhood.state === "connected" ? await robinhood.currencyPairs().then(rhPairs, () => undefined) : undefined;
+  await syncEngine(timer != null, acct, list).catch((e) => say("warn", `Engine: ${(e as Error).message}`));
+}
+
+/** Sell a breakout when its stop or target says so. `price` must be live. */
+async function checkBreakout(pos: AccountView["positions"][number], price: number, scope: string): Promise<boolean> {
+  const m = marks.get(scope, pos.symbol);
+  if (!m?.atr5 || pos.avgCost == null || !(pos.quantity > 0)) return false;
+  const x = breakoutExit({ price, avgCost: pos.avgCost, high: marks.high(scope, pos.symbol, price, pos.avgCost), atr5: m.atr5, took: !!m.took });
+  if (!x) return false;
+  const half = Math.floor((pos.quantity / 2) * 1e8) / 1e8;
+  // Half of a very small position is below the broker's minimum, so it all goes.
+  const partial = x.sell === "half" && half * price >= MIN_FRACTIONAL_ORDER_USD;
+  say("info", `Exit signal ${pos.symbol}: ${x.why}`);
+  const item = await send({ ...intentBase(pos.symbol), origin: "exit-rule", instrument: "crypto", side: "sell", quantity: partial ? half : pos.quantity, orderType: "market", limitPrice: null, estPrice: price, thesis: `Exit rule: ${x.why}.` }, null, null);
+  if (item.status === "sent" && partial) {
+    marks.patch(scope, pos.symbol, { took: true });
+    recent.delete(`sell|${pos.symbol}`);
+  }
+  return true;
+}
+
+/** Every five seconds while a breakout is held. */
+async function watchBreakouts() {
+  const scope = store.accountScope(store.settings());
+  const held = marks.breakouts(scope).filter((s) => !justSent("sell", s));
+  if (fast || !held.length || store.killSwitch()) return;
+  fast = true;
+  try {
+    const { prices } = await engineStatus();
+    const due = held.filter((s) => {
+      const price = prices[s.replace(/-USD$/, "")];
+      const m = marks.get(scope, s);
+      if (!price || !m?.atr5) return false;
+      const high = Math.max(m.high, price);
+      if (high > m.high) marks.patch(scope, s, { high });
+      return breakoutExit({ price, avgCost: m.entry ?? high, high, atr5: m.atr5, took: !!m.took }) != null;
+    });
+    if (!due.length) return;
+    const acct = await readAccount();
+    for (const s of due) {
+      const pos = acct.positions.find((p) => p.symbol === s && p.instrument === "crypto");
+      if (pos) await checkBreakout(pos, prices[s.replace(/-USD$/, "")], scope);
+    }
+  } catch (e) {
+    say("warn", `Breakout exits: ${(e as Error).message}`);
+  } finally {
+    fast = false;
+  }
+}
+
+let entering = false;
+/** A volume breakout from the engine: buy at once, through the same gate as everything else. */
+async function buyBreakout(sig: { coin: string; price: number; z: number; atr5: number }) {
+  const policy = store.policy();
+  const symbol = `${sig.coin}-USD`;
+  if (!timer || entering || store.killSwitch() || !(policy.cryptoPct > 0) || justSent("buy", symbol)) return;
+  entering = true;
+  try {
+    const acct = await readAccount();
+    if (!acct.equity || acct.positions.some((p) => p.instrument === "crypto")) return;
+    const cash = spendable(acct);
+    const dollars = Math.min(acct.equity * policy.cryptoPct, policy.maxOrderNotional, cash ?? Infinity) * 0.98;
+    if (dollars < MIN_FRACTIONAL_ORDER_USD) return;
+    const item = await send({ ...intentBase(symbol), origin: "breakout", instrument: "crypto", side: "buy", quantity: Math.floor((dollars / sig.price) * 1e8) / 1e8, orderType: "market", limitPrice: null, estPrice: sig.price, thesis: `Volume breakout: ${sig.z.toFixed(1)} sigma above normal, buyers in control, price above its five-minute range.` }, null, null);
+    if (item.status === "sent") marks.patch(store.accountScope(store.settings()), symbol, { atr5: sig.atr5, entry: sig.price });
+  } catch (e) {
+    say("warn", `Breakout ${sig.coin}: ${(e as Error).message}`);
+  } finally {
+    entering = false;
+  }
+}
+
 async function exitsPass(policy: Policy) {
+  exiting = true;
+  try {
+    return await sellWhatIsDue(policy);
+  } finally {
+    exiting = false;
+  }
+}
+
+async function sellWhatIsDue(policy: Policy) {
   const acct = await readAccount();
+  resize(acct);
+  await renew(acct);
+  const regimes = acct.positions.some((p) => p.instrument === "crypto") ? await engineStatus().then((s) => s.coins, () => []) : [];
   const scope = store.accountScope(store.settings());
   marks.keep(scope, acct.positions.map((p) => p.symbol));
   for (const pos of acct.positions.filter((p) => p.instrument !== "option" && p.quantity > 0)) {
@@ -143,6 +243,11 @@ async function exitsPass(policy: Policy) {
       if (sleeve === "core" || justSent("sell", pos.symbol)) continue;
       const [d, q] = await Promise.all([getDaily(pos.symbol, "1y"), getQuote(pos.symbol)]);
       if (pos.instrument === "equity" && !sessionOpen(q)) continue; // checked again when the market opens
+      if (sleeve === "breakout" && marks.get(scope, pos.symbol)?.atr5) {
+        await checkBreakout(pos, q.price, scope);
+        continue;
+      }
+      const shock = regimes.find((c) => `${c.coin}-USD` === pos.symbol)?.regime === "SHOCK";
       const paperPos = acct.venue === "paper" ? paper.book().positions.find((p) => paper.key(p) === pos.key) : null;
       if (paperPos) paper.mark(pos.key, q.price);
       const a = atrOf(d.bars, 14);
@@ -150,8 +255,10 @@ async function exitsPass(policy: Policy) {
       if (a && pos.avgCost != null) {
         const sig = computeSignal(pos.symbol, d.bars);
         why = exitReason({
-          sleeve, price: q.price, prevClose: q.prevClose, avgCost: pos.avgCost, atr: a, high: marks.high(scope, pos.symbol, q.price, pos.avgCost),
-          stance: sig.stance, composite: sig.composite, stop: paperPos?.stop, target: paperPos?.target, policy,
+          sleeve: sleeve === "moonshot" ? "moonshot" : "active", price: q.price, prevClose: q.prevClose, avgCost: pos.avgCost, atr: a, high: marks.high(scope, pos.symbol, q.price, pos.avgCost),
+          stance: sig.stance, composite: sig.composite, stop: shock ? null : paperPos?.stop, target: paperPos?.target,
+          // Volatility shock: stops move to half their usual distance.
+          policy: shock ? { ...policy, stopAtr: policy.stopAtr / 2, trailAtr: policy.trailAtr / 2 } : policy,
         });
       }
       if (!why && policy.newsGuard && pos.instrument === "equity") {
@@ -443,7 +550,12 @@ async function newsBuyPass(acct: AccountView, policy: Policy) {
 
 /** Between cycles: check for reasons to sell, then for confirmed news. No AI research. */
 async function guardPass(): Promise<void> {
-  if (busy || store.killSwitch()) return;
+  if (store.killSwitch() || exiting) return;
+  if (busy) {
+    // Research can take minutes. Selling never waits for it.
+    await exitsPass(store.policy()).catch((e) => say("warn", `Exits: ${(e as Error).message}`));
+    return;
+  }
   busy = true;
   try {
     const policy = store.policy();
@@ -614,6 +726,44 @@ export async function submitProposal(pr: Proposal, quantity?: number): Promise<{
   };
 }
 
+/** Run whatever is due. Called by our own timer and by the engine, which keeps time when the window is hidden. */
+function beat() {
+  if (!timer) return;
+  void watchBreakouts();
+  const now = Date.now();
+  if (now >= nextCycle && !busy) {
+    nextCycle = now + Math.max(5, store.settings().cycleMinutes) * 60_000;
+    nextGuard = now + 5 * 60_000;
+    void runCycle();
+  } else if (now >= nextGuard) {
+    nextGuard = now + 5 * 60_000;
+    void guardPass();
+  }
+}
+
+let wired = false;
+function wire() {
+  if (wired) return;
+  wired = true;
+  onEngine<null>("engine-tick", beat);
+  onEngine<string>("engine-log", (text) => say("info", text));
+  onEngine<{ coin: string; price: number; z: number; atr5: number }>("breakout", (s) => void buyBreakout(s));
+  onEngine<string>("spot-move", async (coin) => {
+    if (!timer || busy || store.killSwitch()) return;
+    busy = true;
+    try {
+      say("info", `${coin} jumped on the global exchanges; checking crypto now.`);
+      await cryptoPass(await readAccount(), store.policy());
+    } catch (e) {
+      say("warn", `Lead-lag: ${(e as Error).message}`);
+    } finally {
+      busy = false;
+      emit();
+    }
+  });
+  for (const e of ["noshtock:kill", "noshtock:policy", "noshtock:settings"]) window.addEventListener(e, () => void syncEngine(timer != null).catch(() => undefined));
+}
+
 const approving = new Set<string>();
 export const autopilot = {
   queue: () => queue,
@@ -629,17 +779,17 @@ export const autopilot = {
     if (timer) return;
     store.setAutopilotOn(true);
     const minutes = Math.max(5, store.settings().cycleMinutes);
-    timer = setInterval(runCycle, minutes * 60_000);
-    guard = setInterval(guardPass, 5 * 60_000);
+    wire();
+    nextCycle = 0;
+    timer = setInterval(beat, 15_000);
     say("info", `Scheduler on: every ${minutes} min, with a news and crash check every 5 min`);
-    runCycle();
+    beat();
   },
   stop() {
     store.setAutopilotOn(false);
     if (timer) clearInterval(timer);
-    if (guard) clearInterval(guard);
-    guard = null;
     timer = null;
+    void syncEngine(false).catch(() => undefined);
     say("info", "Scheduler off");
   },
   async approve(id: string, override: boolean) {

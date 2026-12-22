@@ -4,7 +4,7 @@ import { store } from "../src/lib/settings";
 const place=vi.hoisted(()=>vi.fn());
 vi.mock("../src/lib/broker/robinhood",()=>({robinhood:{placeEquity:place,placeCrypto:place}}));
 vi.mock("../src/lib/broker/fills",()=>({confirmFill:async()=>null}));
-vi.mock("../src/lib/native",()=>({nativeLedger:{append:async()=>{}},notify:async()=>{}}));
+vi.mock("../src/lib/native",()=>({isDesktop:()=>false,nativeLedger:{append:async()=>{}},notify:async()=>{}}));
 vi.mock("../src/lib/http",()=>({getJson:vi.fn(),SourceError:Error}));
 vi.mock("@tauri-apps/api/core",()=>({invoke:vi.fn()}));
 it("routes a synthetic order once and blocks rejected, stale and duplicate attempts",async()=>{

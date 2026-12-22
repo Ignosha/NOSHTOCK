@@ -1,11 +1,12 @@
 /** Bridge to the native crypto checks and the event-contract desk. */
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { isDesktop, nativeLedger } from "./native";
 import type { AccountView } from "./desk";
 import { store } from "./settings";
 
 export interface NativeCheck { id: string; label: string; value: string; limit: string; ok: boolean; reason: string }
-export interface CryptoReport { checks: NativeCheck[]; imbalance: number | null; open_interest: number | null; fear_greed: number | null; mood: string | null; tvl_7d: number | null }
+export interface CryptoReport { checks: NativeCheck[]; imbalance: number | null; open_interest: number | null; fear_greed: number | null; mood: string | null; tvl_7d: number | null; regime: string | null; volatility: number | null; hurst: number | null; rsi: number | null }
 export interface Bet {
   id: string; ticker: string; event: string; title: string; live: boolean; yes: boolean; price: number; contracts: number; p_raw: number; p_used: number;
   source: string; placed_at: number; state: string; order_id: string | null; filled: number; won: boolean | null; pnl: number | null; resolved_at: number | null;
@@ -21,7 +22,41 @@ export const CRYPTO_FEE = 0.0095;
 const need = () => {
   if (!isDesktop()) throw new Error("Runs in the NOSHTOCK desktop app.");
 };
-export const cryptoReport = (coin: string, expectedMove: number | null) => (need(), invoke<CryptoReport>("crypto_report", { coin, expectedMove, feeEachWay: CRYPTO_FEE }));
+export async function cryptoReport(coin: string, expectedMove: number | null, breakout = false, robinhood: number | null = null): Promise<CryptoReport> {
+  need();
+  return invoke<CryptoReport>("crypto_report", { coin, expectedMove, feeEachWay: CRYPTO_FEE, breakout, robinhood });
+}
+
+export interface Opportunity { at: number; kind: string; title: string; detail: string; status: string; audit: string[] }
+export interface Farm { ticker: string; target: number; reward: number; side: string; price: number; contracts: number; share: number; status: string }
+export interface EngineStatus {
+  running: boolean; live: boolean; halted: string | null;
+  feeds: { name: string; age_ms: number | null; latency_ms: number | null; note: string; primary: boolean }[];
+  coins: { coin: string; price: number | null; regime: string | null; volatility: number | null; hurst: number | null; share: number | null; drift: number | null; lead: number | null }[];
+  prices: Record<string, number>;
+  slippage_robinhood: number | null; slippage_kalshi: number | null; brier: number | null; trust: number; resolved: number;
+  notes: Record<string, string>; opportunities: Opportunity[]; farms: Farm[]; shocks: string[];
+}
+export async function engineStatus(): Promise<EngineStatus> {
+  need();
+  return invoke<EngineStatus>("engine_status");
+}
+/** Why new orders are stopped; null when the live feeds are healthy; undefined outside the desktop app. */
+export async function engineHalt(): Promise<string | null | undefined> {
+  if (!isDesktop()) return undefined;
+  return invoke<string | null>("engine_halt").then((x) => x ?? null, () => "The engine did not answer.");
+}
+/** Live price from the exchange stream, or null when the stream is not healthy. */
+export async function streamPrice(symbol: string): Promise<number | null> {
+  return engineStatus().then((s) => s.prices[symbol.replace(/-USD$/, "")] ?? null, () => null);
+}
+export async function recordFill(f: { symbol: string; side: string; decidedMs: number; mid: number; price: number; filledMs: number }): Promise<void> {
+  if (isDesktop()) await invoke("record_fill", f);
+}
+export const openAtLogin = (on: boolean | null) => invoke<boolean>("open_at_login", { on });
+export function onEngine<T>(name: "engine-tick" | "engine-log" | "spot-move" | "breakout", fn: (x: T) => void): void {
+  if (isDesktop()) void listen<T>(name, (e) => fn(e.payload));
+}
 export const macroData = () => (need(), invoke<Macro>("macro_data"));
 export const eventsState = () => (need(), invoke<EventState>("events_state"));
 export const eventMarkets = (series: string) => (need(), invoke<EventMarket[]>("event_markets", { series }));
@@ -31,6 +66,22 @@ export const kalshiBalance = () => (need(), invoke<number>("kalshi_check"));
 export function eventsLive(): boolean {
   const s = store.settings();
   return s.venue === "robinhood" && s.autonomy === "autopilot" && store.policy().eventsLive && !store.killSwitch();
+}
+
+let lastAccount: AccountView | null = null;
+let pairs: string[] = [];
+/** Renew, change or end the engine's permission to trade. Without this it runs out in 15 minutes. */
+export async function syncEngine(running: boolean, account?: AccountView | null, tradable?: string[]): Promise<void> {
+  if (!isDesktop()) return;
+  if (account?.equity != null) lastAccount = account;
+  if (tradable?.length) pairs = tradable;
+  const s = store.settings();
+  const p = store.policy();
+  // An account read on another venue says nothing about this one.
+  const a = lastAccount?.venue === s.venue ? lastAccount : null;
+  const active = running && s.autonomy === "autopilot" && !store.killSwitch() && a != null;
+  const c = context(a);
+  await invoke("engine_config", { config: { active, live: c.live, edges: p.events && p.edges, otherEquity: c.otherEquity, held: c.held, pairs } });
 }
 
 const context = (a: AccountView | null) => ({ live: eventsLive(), otherEquity: a?.equity ?? 5, held: (a?.positions ?? []).filter((p) => p.instrument === "crypto").map((p) => p.symbol) });

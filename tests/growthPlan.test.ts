@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { breakoutExit } from "../src/lib/quant/exits";
 import { judgeNews, severe } from "../src/lib/agent/newsGuard";
 import { marks } from "../src/lib/agent/sleeves";
 import { cryptoPreviewAlerts } from "../src/lib/broker/robinhood";
 import { evaluateRules, type GateContext, type OrderIntent } from "../src/lib/gate/gate";
-import { DEFAULT_POLICY, SMALL_ACCOUNT_LIMITS } from "../src/lib/gate/policy";
+import { DEFAULT_POLICY, orderCap, SMALL_ACCOUNT_LIMITS } from "../src/lib/gate/policy";
 import { exitReason, type ExitInput } from "../src/lib/quant/exits";
 
 vi.mock("../src/lib/http", () => ({ netFetch: vi.fn(), getJson: vi.fn(), SourceError: Error }));
@@ -88,6 +89,32 @@ describe("sleeves at the gate", () => {
     expect(bad(coin, ctx({ ...calm, cryptoChecks: c(false) }))).toEqual(["cTrend"]);
     expect(bad(coin, ctx({ ...calm, cryptoChecks: null }))).toEqual(["cRead"]);
     expect(bad({ ...coin, quantity: 0.016 }, ctx({ ...calm, cryptoChecks: c(true) }))).toEqual(["weight"]);
+  });
+  it("stops buys, never sales, when the live feeds fail", () => {
+    const buy = intent({ origin: "rules" });
+    expect(bad(buy, ctx({ feedHalt: "Coinbase has been silent for 7s" }))).toContain("feeds");
+    expect(bad(buy, ctx({ feedHalt: null }))).not.toContain("feeds");
+    expect(bad({ ...buy, side: "sell" }, ctx({ feedHalt: "down", heldQuantity: 99 }))).not.toContain("feeds");
+  });
+  it("judges a breakout on its own signal, inside the crypto cap", () => {
+    const b = intent({ origin: "breakout", instrument: "crypto", symbol: "SOL-USD", quantity: 0.0149 });
+    const weak = { signal: { composite: -20, stance: "AVOID", vol20: 1.4 } as any, cryptoChecks: [], feedHalt: null };
+    expect(bad(b, ctx(weak))).toEqual([]);
+    expect(bad({ ...b, origin: "rules" }, ctx(weak))).toContain("score");
+  });
+  it("sells a breakout at its trailing stop and half at 4%", () => {
+    const x = { price: 100, avgCost: 100, high: 100, atr5: 0.4, took: false };
+    expect(breakoutExit(x)).toBeNull();
+    expect(breakoutExit({ ...x, price: 99.4 })?.sell).toBe("all");
+    expect(breakoutExit({ ...x, price: 104, high: 104 })?.sell).toBe("half");
+    expect(breakoutExit({ ...x, price: 104, high: 104, took: true })).toBeNull();
+    expect(breakoutExit({ ...x, price: 103, high: 104, took: true })?.sell).toBe("all");
+  });
+  it("lets the order cap follow the account but never below the broker minimum", () => {
+    expect(orderCap(policy, 10)).toBe(3);
+    expect(orderCap(policy, 40)).toBe(12);
+    expect(orderCap(policy, 5)).toBe(3);
+    expect(orderCap(DEFAULT_POLICY, 1e6)).toBe(DEFAULT_POLICY.maxOrderNotional);
   });
   it("refuses to buy into bad news", () => expect(bad(intent({}), ctx({ badNews: "x" }))).toEqual(["news"]));
 });

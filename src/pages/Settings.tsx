@@ -21,6 +21,8 @@ const POLICY_FIELDS: { group: string; fields: Field[] }[] = [
       { k: "corePct", label: "Growth core: hold in SPY", kind: "pct", help: "Bought and held through falls. The desk never sells it." },
       { k: "moonshotPct", label: "Moonshot: most in one high-risk stock", kind: "pct", help: "0 turns moonshots off. Expect to lose most of this money most of the time." },
       { k: "cryptoPct", label: "Crypto around the clock: most of the account", kind: "pct", help: "One coin at a time. Robinhood charges about 0.95% each way." },
+      { k: "maxOrderPct", label: "Order cap as a share of the account (0 = fixed)", kind: "pct" },
+      { k: "edges", label: "Arbitrage, lag, tail, spread and incentive orders", kind: "bool" },
       { k: "events", label: "Predict event contracts", kind: "bool" },
       { k: "eventsLive", label: "Send real Kalshi orders (needs your key below)", kind: "bool" },
       { k: "newsBuys", label: "Buy on confirmed good news", kind: "bool", help: "Two publishers, a 1% rise and a LONG model reading, then every gate rule." },

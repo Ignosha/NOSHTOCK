@@ -21,7 +21,7 @@ use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager};
 
 pub mod bridge;
 pub mod db;
@@ -534,6 +534,19 @@ fn engine_status(app: AppHandle) -> Result<engine::Status, String> {
     engine::status(&db_path(&app)?)
 }
 
+/// Read, or change, whether the app opens when the person logs in.
+#[tauri::command]
+fn open_at_login(app: AppHandle, on: Option<bool>) -> Result<bool, String> {
+    use tauri_plugin_autostart::ManagerExt;
+    let auto = app.autolaunch();
+    match on {
+        Some(true) => auto.enable().map_err(|e| e.to_string())?,
+        Some(false) => auto.disable().map_err(|e| e.to_string())?,
+        None => {}
+    }
+    auto.is_enabled().map_err(|e| e.to_string())
+}
+
 /// Why new orders are stopped, or nothing.
 #[tauri::command]
 fn engine_halt() -> Option<String> {
@@ -605,6 +618,7 @@ pub fn run() {
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
         .manage(LedgerLock(Mutex::new(())))
         .manage(bridge::Bridge::default())
         .invoke_handler(tauri::generate_handler![
@@ -613,6 +627,7 @@ pub fn run() {
             engine_config,
             engine_status,
             engine_halt,
+            open_at_login,
             record_fill,
             macro_data,
             events_cycle,
@@ -636,7 +651,10 @@ pub fn run() {
             bridge::bridge_reply
         ])
         .setup(|app| {
-            engine::start(app.handle().clone())?;
+            // Without the engine the feeds never connect, and that already blocks every new order.
+            if let Err(e) = engine::start(app.handle().clone()) {
+                eprintln!("engine: {e}");
+            }
             Ok(())
         })
         .on_window_event(|window, event| {

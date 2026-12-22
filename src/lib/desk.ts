@@ -14,7 +14,7 @@ import { getDaily, getQuote, sessionOpen } from "./market/yahoo";
 import { nativeLedger, notify } from "./native";
 import { computeSignal, type Signal } from "./quant/signals";
 import { blocks, checkNews } from "./agent/newsGuard";
-import { cryptoReport } from "./events";
+import { cryptoReport, engineHalt, recordFill, streamPrice } from "./events";
 import { atr } from "./quant/indicators";
 import { inBuyWindow } from "./agent/marketState";
 import { marks } from "./agent/sleeves";
@@ -149,7 +149,12 @@ export async function prepare(intent: OrderIntent): Promise<PreparedOrder> {
   if (account?.equity != null) store.addSnapshot(account.equity, account.venue);
 
   const [quoteR, dailyR, benchR] = await Promise.allSettled([getQuote(intent.symbol), getDaily(intent.symbol, "2y"), getDaily("SPY", "2y")]);
-  const quote = quoteR.status === "fulfilled" ? quoteR.value : null;
+  let quote = quoteR.status === "fulfilled" ? quoteR.value : null;
+  if (quote && intent.instrument === "crypto") {
+    // The exchange stream is seconds fresher than the public quote.
+    const live = await streamPrice(intent.symbol);
+    if (live != null) quote = { ...quote, price: live, asOf: Date.now(), readAt: Date.now(), source: "Coinbase stream" };
+  }
   const daily = dailyR.status === "fulfilled" ? dailyR.value : null;
   const bench = benchR.status === "fulfilled" ? benchR.value.bars : undefined;
   const signal = daily ? computeSignal(intent.symbol, daily.bars, bench) : null;
@@ -245,7 +250,8 @@ export async function prepare(intent: OrderIntent): Promise<PreparedOrder> {
   if (intent.instrument === "crypto" && intent.side === "buy") {
     const range = daily ? atr(daily.bars, 14) : null;
     const move = range && quote ? (policy.targetAtr * range) / quote.price : null;
-    cryptoChecks = await cryptoReport(intent.symbol, move).then((r) => r.checks, () => null);
+    const breakout = intent.origin === "breakout";
+    cryptoChecks = await cryptoReport(intent.symbol, breakout ? 0.04 : move, breakout, brokerQuote?.price ?? null).then((r) => r.checks, () => null);
   }
   let earnings: string | null = null;
   if (policy.earningsBlackoutDays > 0 && intent.side === "buy" && intent.instrument !== "crypto" && intent.origin !== "core" && robinhood.state === "connected") {
@@ -277,6 +283,7 @@ export async function prepare(intent: OrderIntent): Promise<PreparedOrder> {
     brokerReview,
     badNews,
     cryptoChecks,
+    feedHalt: await engineHalt(),
     earnings,
     inWindow: quote && quote.regularOpen != null ? inBuyWindow(quote) : null,
     openMoonshots: marks.moonshots(scope).filter((x) => x !== intent.symbol.toUpperCase()).length,
@@ -348,6 +355,10 @@ export async function execute(p: PreparedOrder, opts: { override: boolean; by: "
   if (store.killSwitch()) return { ok: false, message: "Kill switch engaged." };
 
   const i = d.intent;
+  if (i.side === "buy") {
+    const halt = await engineHalt();
+    if (halt) return { ok: false, message: `New orders are stopped: ${halt}` };
+  }
   let result: ExecutionResult;
   try {
     if (i.venue === "paper") {
@@ -402,6 +413,9 @@ const placed = !["rejected","failed","canceled","cancelled","expired"].includes(
         brokerOrderId: order.id,
         ...(fill?.price ? { price: fill.price } : {}),
       };
+      const mid = d.inputs?.brokerQuote as { price: number } | null | undefined;
+      if (fill?.price && mid?.price && i.instrument !== "option")
+        await recordFill({ symbol: i.symbol, side: i.side, decidedMs: d.decidedAt, mid: mid.price, price: fill.price, filledMs: Date.now() }).catch(() => undefined);
     }
   } catch (e) {
     result = { ok: false, message: (e as Error).message };
@@ -417,7 +431,7 @@ const placed = !["rejected","failed","canceled","cancelled","expired"].includes(
     result,
   });
   if (result.ok) {
-    if (i.side === "buy" && i.instrument !== "option") marks.bought(scope, i.symbol, i.origin === "core" || i.origin === "moonshot" ? i.origin : "active", result.price ?? i.estPrice);
+    if (i.side === "buy" && i.instrument !== "option") marks.bought(scope, i.symbol, i.origin === "core" || i.origin === "moonshot" || i.origin === "breakout" ? i.origin : "active", result.price ?? i.estPrice);
     const day = store.day(scope);
     day.trades += 1;
     store.saveDay(scope, day);

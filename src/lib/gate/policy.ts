@@ -46,6 +46,8 @@ export interface Policy {
   corePct: number; // of equity held in SPY through ups and downs; 0 = off
   moonshotPct: number; // most of equity in one high-risk stock; 0 = off
   cryptoPct: number; // most of equity in crypto, traded around the clock; 0 = off
+  maxOrderPct: number; // the order cap follows equity at this share; 0 = the dollar cap stays fixed
+  edges: boolean; // arbitrage, lag, tail, spread and incentive orders on Kalshi
   events: boolean; // predict event contracts, on paper unless eventsLive
   eventsLive: boolean; // send real Kalshi orders with the person's own key
   newsBuys: boolean; // buy on confirmed good news, through every other rule
@@ -90,6 +92,8 @@ export const DEFAULT_POLICY: Policy = {
   corePct: 0,
   moonshotPct: 0,
   cryptoPct: 0,
+  maxOrderPct: 0,
+  edges: true,
   events: true,
   eventsLive: false,
   newsBuys: false,
@@ -104,18 +108,20 @@ export const DEFAULT_POLICY: Policy = {
  * order minimum. They are looser in percentage terms because the dollars are
  * tiny: on $10, about $5 in SPY, up to $2 in one moonshot, $2.50 in one other
  * position, $3 at most per order, and new buys stop after a $1 loss in a day.
+ * Every limit is a share of equity, so they grow and shrink with the account.
  */
 export const SMALL_ACCOUNT_LIMITS: Partial<Policy> = {
   maxPositionPct: 0.25,
   maxOrderNotional: 3,
   maxSpreadBps: 15,
   riskPerTradePct: 0.02,
-  maxTradesPerDay: 4,
+  maxTradesPerDay: 12,
   maxDailyLossPct: 0.1,
   maxOpenPositions: 4,
   corePct: 0.5,
   moonshotPct: 0.2,
   cryptoPct: 0.15,
+  maxOrderPct: 0.3,
   newsBuys: true,
   maxPortfolioRiskPct: 0.12,
   newsGuard: true,
@@ -123,6 +129,12 @@ export const SMALL_ACCOUNT_LIMITS: Partial<Policy> = {
   allowOptions: false,
   allowShort: false,
 };
+
+/** The order cap for this much equity. It never falls below $3, which Robinhood's minimum needs. */
+export function orderCap(p: Policy, equity: number | null): number {
+  if (!(p.maxOrderPct > 0) || !equity || equity <= 0) return p.maxOrderNotional;
+  return Math.max(3, Math.round(equity * p.maxOrderPct * 100) / 100);
+}
 
 export async function sha256Hex(text: string): Promise<string> {
   const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
