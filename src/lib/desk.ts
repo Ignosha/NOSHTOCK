@@ -1,3 +1,4 @@
+import { reserveIntent } from "./broker/budget";
 /**
  * The desk: one path for every order, whoever proposed it.
  *
@@ -100,6 +101,11 @@ export interface PreparedOrder {
 /** Read every live input the gate needs and judge the intent. Records the decision. */
 export async function prepare(intent: OrderIntent): Promise<PreparedOrder> {
   const s = store.settings();
+  if (!Number.isFinite(intent.quantity) || intent.quantity <= 0 || !Number.isFinite(notionalOf(intent)) || notionalOf(intent) <= 0)
+    throw new Error("Invalid quantity or price.");
+  if (intent.instrument === "equity" && intent.orderType === "limit" &&
+      (!intent.limitPrice || Number(intent.limitPrice.toFixed(2)) !== intent.limitPrice))
+    throw new Error("Enter an equity limit in whole cents.");
   const scope = store.accountScope(s);
   if (intent.venue !== s.venue) throw new Error("Venue changed. Create a new order.");
   const policy = store.policy();
@@ -309,7 +315,13 @@ export async function execute(p: PreparedOrder, opts: { override: boolean; by: "
     } else {
       const s = store.settings();
       if (!s.rhAccount) throw new Error("No agentic account selected");
-      const ref_id = crypto.randomUUID();
+      if (d.verdict !== "GO" || !d.rules.some(r => r.id === "review" && r.result === "GO"))
+        throw new Error("Live orders require GO and a clean broker review.");
+      if (store.policy().version !== d.policyVersion || Date.now() - d.decidedAt > 30000 || Date.now() < d.decidedAt)
+        throw new Error("Review expired or policy changed. Review again.");
+      if (!reserveIntent(i.id, localStorage))
+        throw new Error("Already attempted. Check Robinhood before another order.");
+      const ref_id = i.id;
       const reply =
         i.instrument === "equity"
           ? await robinhood.placeEquity({ ...equityArgs(i, s.rhAccount), ref_id })
@@ -317,7 +329,10 @@ export async function execute(p: PreparedOrder, opts: { override: boolean; by: "
             ? await robinhood.placeCrypto({ ...cryptoArgs(i, s.rhRhsAccount), ref_id })
             : await robinhood.placeOption({ ...optionArgs(i, s.rhAccount, p.optionId ?? ""), ref_id });
       const order = reply?.data?.order ?? reply?.data ?? reply;
-      result = { ok: true, message: `Robinhood order ${order?.state ?? "sent"}: ${i.side} ${i.quantity} ${i.option?.occ ?? i.symbol}`, brokerOrderId: order?.id, price: (d.inputs.quote as any)?.price ?? i.estPrice };
+      if (!order?.id) throw new Error("No order ID returned. Check Robinhood before retrying.");
+      const state = String(order.state ?? "submitted").toLowerCase();
+      result = { ok: !["rejected","failed","canceled","cancelled","expired"].includes(state),
+        message: "Robinhood order " + order.id + " · " + state + ". Verify fills in Robinhood.", brokerOrderId: order.id };
     }
   } catch (e) {
     result = { ok: false, message: (e as Error).message };

@@ -392,7 +392,7 @@ export const autopilot = {
     approving.add(id);
     try {
       // Re-judge with fresh inputs: approval never sends a stale decision.
-      const fresh = await prepare({ ...item.prepared.decision.intent, id: crypto.randomUUID(), createdAt: Date.now() });
+      const fresh = await prepare({ ...item.prepared.decision.intent, createdAt: Date.now() });
       if (item.status !== "pending") return;
       item.prepared = fresh;
       const r = await execute(fresh, { override, by: "person", stop: item.stop, target: item.target });

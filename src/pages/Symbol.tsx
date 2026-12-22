@@ -1,3 +1,4 @@
+import { budgetShares } from "../lib/broker/budget";
 import { useState } from "react";
 import type { Nav } from "../App";
 import { LineChart } from "../components/Chart";
@@ -254,7 +255,10 @@ function Ticket({ symbol, price, dossier, go }: { symbol: string; price: number 
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const settings = store.settings();
-  const quantity = Number(qty);
+  const [budget, setBudget] = useState("");
+  const canBudget = !isCrypto(symbol) && side === "Buy" && type === "Limit";
+  const dollars = canBudget && budget !== "";
+  const quantity = dollars ? budgetShares(budget, limit) : Number(qty);
   const est = price != null && quantity > 0 ? quantity * (type === "Limit" && limit ? Number(limit) : price) : null;
   const sizing = dossier?.sizing;
 
@@ -286,8 +290,12 @@ function Ticket({ symbol, price, dossier, go }: { symbol: string; price: number 
   async function submit(override: boolean) {
     if (!prep) return;
     setBusy(true);
+    try {
     const r = await execute(prep, { override, by: "person", stop: sizing?.stop ?? null, target: sizing?.target ?? null });
     setMsg(r.message);
+    } catch {
+      setMsg("Order status unknown. Check the account before placing another order.");
+    }
     setPrep(null);
     setBusy(false);
   }
@@ -295,11 +303,19 @@ function Ticket({ symbol, price, dossier, go }: { symbol: string; price: number 
   return (
     <div className="ticket stack" style={{ gap: 12 }}>
       <div className="spread"><h3 className="h3">Trade</h3>{settings.venue === "paper" ? <span className="chip up">Paper · simulated cash</span> : <span className="chip down">Live · Robinhood · real money</span>}</div>
+      <fieldset disabled={busy || !!prep} className="stack" style={{border:0, margin:0, padding:0, minWidth:0}}>
       <Seg value={side} options={["Buy", "Sell"] as const} onChange={(v) => { setSide(v); setPrep(null); }} toneClass={side === "Buy" ? "tone-up" : "tone-down"} />
       <div className="line"><span>Order type</span><Seg value={type} options={["Market", "Limit"] as const} onChange={(v) => { setType(v); setPrep(null); }} /></div>
+      {!isCrypto(symbol) && side === "Buy" && <button className="btn sm" onClick={() => {
+        if (dollars) { setBudget(""); setQty(""); }
+        else { setType("Limit"); setBudget("0"); setQty(""); }
+      }}>{dollars ? "Switch to shares" : "Buy by dollar budget · limit order"}</button>}
+      {dollars && <label className="line">Budget (USD)
+        <input className="input num" inputMode="decimal" value={budget} onFocus={e => e.target.select()} onChange={e => setBudget(e.target.value || "0")} />
+      </label>}
       <div className="line">
         <span>{isCrypto(symbol) ? "Coins" : "Shares"}</span>
-        <input className="input num" inputMode="decimal" value={qty} onChange={(e) => { setQty(e.target.value); setPrep(null); }} aria-label="Shares" />
+        <input className="input num" inputMode="decimal" readOnly={dollars} value={dollars ? String(quantity) : qty} onChange={(e) => { setQty(e.target.value); setPrep(null); }} aria-label="Shares" />
       </div>
       {type === "Limit" && (
         <div className="line">
@@ -307,9 +323,13 @@ function Ticket({ symbol, price, dossier, go }: { symbol: string; price: number 
           <input className="input num" inputMode="decimal" value={limit} placeholder={price?.toFixed(2)} onChange={(e) => { setLimit(e.target.value); setPrep(null); }} aria-label="Limit price" />
         </div>
       )}
+      </fieldset>
+      {dollars && <div className="faint">Enter a limit price with up to two decimals. Shares round down. Fees excluded. Fractional orders require broker support.</div>}
       <div className="line"><span>Market price</span><span className="num">{fmt.usd(price)}</span></div>
       <div className="line"><span className="serif" style={{ fontSize: 18 }}>Estimated {side === "Buy" ? "cost" : "credit"}</span><span className="num" style={{ fontSize: 16 }}>{fmt.usd(est)}</span></div>
-      {sizing && side === "Buy" && !isCrypto(symbol) && (
+      <div className="line"><span>Order cap</span><span>{fmt.usd(store.policy().maxOrderNotional)}</span></div>
+      {est != null && est > store.policy().maxOrderNotional && <div role="alert">Above your order cap. Reduce the size.</div>}
+      {!prep && !busy && !dollars && sizing && side === "Buy" && !isCrypto(symbol) && (
         <div className="faint" style={{ fontSize: 12 }}>
           Desk size: <button className="btn sm ghost" onClick={() => { setQty(String(sizing.shares)); setPrep(null); }}>{sizing.shares} sh</button>
           <div>stop {fmt.usd(sizing.stop)} · target {fmt.usd(sizing.target)} · risk {fmt.usd(sizing.riskDollars)}</div>
@@ -317,19 +337,20 @@ function Ticket({ symbol, price, dossier, go }: { symbol: string; price: number 
         </div>
       )}
       {!prep ? (
-        <button className={`btn ${side === "Buy" ? "buy" : "sell"}`} disabled={busy || !(quantity > 0) || price == null || (type === "Limit" && !(Number(limit) > 0))} onClick={review}>
+        <button className={`btn ${side === "Buy" ? "buy" : "sell"}`} disabled={busy || !Number.isFinite(quantity) || !est || !Number.isFinite(est) || est > store.policy().maxOrderNotional || !(quantity > 0) || price == null || (type === "Limit" && !(Number(limit) > 0))} onClick={review}>
           {busy ? "Reading live inputs…" : "Review with the gate"}
         </button>
       ) : (
         <div className="stack">
           <div className="spread"><Stamp v={prep.decision.verdict} /><span className="faint num" style={{ fontSize: 11 }}>policy v{prep.decision.policyVersion}</span></div>
+          <strong>{prep.decision.intent.side} {prep.decision.intent.quantity} {prep.decision.intent.symbol} · {prep.decision.intent.venue} {prep.decision.intent.limitPrice != null ? "at limit " + fmt.usd(prep.decision.intent.limitPrice) : "at market"}</strong>
           <details open>
             <summary>{prep.decision.rules.length} rules</summary>
             <RuleTable rules={prep.decision.rules} />
           </details>
           <div className="receipt">receipt {prep.decision.receipt}</div>
           {prep.decision.verdict === "GO" && <button className={`btn ${side === "Buy" ? "buy" : "sell"}`} disabled={busy} onClick={() => submit(false)}>Submit {settings.venue === "paper" ? "paper " : ""}order</button>}
-          {prep.decision.verdict === "HOLD" && (
+          {prep.decision.verdict === "HOLD" && prep.decision.intent.venue === "paper" && (
             <button className="btn" disabled={busy} onClick={() => submit(true)}>Override HOLD and submit</button>
           )}
           {prep.decision.verdict === "NO-GO" && <div className="v-NO-GO">The gate blocks this order.</div>}
