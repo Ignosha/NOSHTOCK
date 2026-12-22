@@ -1,3 +1,4 @@
+import { recordShadow } from "./shadow";
 import { getDaily, getQuote, news, sessionOpen } from "./market/yahoo";
 import { computeSignal } from "./quant/signals";
 import { readAccount } from "./desk";
@@ -29,7 +30,7 @@ export function assess(items: NewsItem[], symbol: string, move: number, stance: 
   return "HOLD";
 }
 
-type Row = {symbol:string; title:string; publisher:string; at:number; action:string; reason:string};
+type Row = {price?:number; symbol:string; title:string; publisher:string; at:number; action:string; reason:string};
 export async function scanNews(cursor: number) {
   const account = await readAccount().catch(() => null);
   const held = new Set(account?.positions.filter(p => p.instrument === "equity" && p.quantity > 0).map(p => p.symbol));
@@ -45,13 +46,14 @@ export async function scanNews(cursor: number) {
   const rows: Row[] = [];
   for (const symbol of symbols) {
     const n = items.find(x => x.related![0] === symbol)!;
-    const row = {symbol,title:n.title,publisher:n.publisher,at:n.publishedAt,action:"HOLD",reason:"Missing current regular-session US equity data"};
+    const row: Row = {symbol,title:n.title,publisher:n.publisher,at:n.publishedAt,action:"HOLD",reason:"Missing current regular-session US equity data"};
     rows.push(row);
     try {
       const [q, daily] = await Promise.all([getQuote(symbol),getDaily(symbol)]);
       if (q.symbol !== symbol || q.currency !== "USD" || q.instrumentType !== "EQUITY" ||
           !sessionOpen(q) || !(q.asOf >= n.publishedAt && Date.now()-q.asOf <= 120000 && q.asOf <= Date.now())) continue;
       const stance = computeSignal(symbol,daily.bars).stance;
+      row.price=q.price;
       row.action = assess(items,symbol,q.changePct,stance,held.has(symbol),Date.now());
       row.reason = stance+" · "+(q.changePct*100).toFixed(2)+"% today · "+(held.has(symbol)?"held":"holding unconfirmed");
     } catch { /* retain HOLD */ }
@@ -68,7 +70,10 @@ export function startRadar() {
     busy=true;
     try {
       const result=await scanNews(cursor++).catch(()=>null);
-      if (!stopped) latest=result;
+      if (!stopped) {
+        latest=result;
+        await recordShadow(result?.rows ?? [],()=>!stopped).catch(()=>undefined);
+      }
     } finally { busy=false; }
   }
   const initial=setTimeout(tick,3000);

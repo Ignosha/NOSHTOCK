@@ -1,3 +1,4 @@
+import Lab from "../src/pages/Lab";
 import { expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import Analyst from "../src/pages/Analyst";
@@ -16,6 +17,7 @@ import Transfers from "../src/pages/Transfers";
 vi.mock("../src/lib/http", () => ({ getJson: vi.fn(), netFetch: vi.fn(), SourceError: Error }));
 const go = () => {};
 const screens = {
+  Lab: <Lab/>,
   Analyst: <Analyst go={go} />,
   Crypto: <Crypto go={go} />,
   Futures: <Futures go={go} />,

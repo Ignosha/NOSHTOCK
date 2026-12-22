@@ -1,3 +1,4 @@
+import { observations } from "../lib/shadow";
 import { radar } from "../lib/newsRadar";
 import { useEffect, useCallback, useState } from "react";
 import type { Nav } from "../App";
@@ -31,6 +32,7 @@ export default function Analyst({ go }: { go: Nav }) {
     return () => clearInterval(id);
   }, []);
   const report = radar();
+  const history = observations().sort((a,b)=>b.at-a.at);
   const swept = sweep.rows().length;
 
   return (
@@ -50,6 +52,14 @@ export default function Analyst({ go }: { go: Nav }) {
             <strong>{r.action} · {r.symbol}</strong> {r.title} · {r.publisher} · {fmt.time(r.at)} · {r.reason}
           </button>)}
         </>}
+      </section>
+      <section className="panel stack">
+        <h3>Shadow journal · {history.length} observations</h3>
+        <p className="faint">Records the first directional signal per stock every 24 hours. Compares with the next available regular-session quote after 24 hours while the desk runs. Price moves only, no fills or fees.</p>
+        {history.slice(0,8).map(r=><div className="line num" key={r.symbol+r.at}>
+          <span>{fmt.time(r.at)} · {r.symbol} · {r.action}</span><span>{fmt.usd(r.entry)}</span>
+          <span>{r.mark ? fmt.pct(r.mark/r.entry-1) : "Pending"}</span>
+        </div>)}
       </section>
       <div className="grid cols-2">
         <div className="stack">

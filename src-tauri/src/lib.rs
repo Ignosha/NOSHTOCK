@@ -382,6 +382,17 @@ async fn claude_agent(run: AgentRun) -> Result<String, String> {
     .map_err(|e| e.to_string())?
 }
 
+// Independent preflight for the reviewed values. Broker credentials remain in the desktop flow.
+#[tauri::command]
+fn live_preflight(notional: f64, cap: f64, quantity: f64, reviewed_at: u64, verdict: String) -> Result<(), String> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| "Clock unavailable")?.as_millis() as u64;
+    if verdict != "GO" || ![notional, cap, quantity].iter().all(|x| x.is_finite() && *x > 0.0)
+        || notional > cap || reviewed_at > now || now - reviewed_at > 30_000 {
+        return Err("Native preflight blocked the order. Check limits and review again.".into());
+    }
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -391,6 +402,7 @@ pub fn run() {
         .manage(LedgerLock(Mutex::new(())))
         .manage(bridge::Bridge::default())
         .invoke_handler(tauri::generate_handler![
+            live_preflight,
             secret_set,
             secret_get,
             secret_delete,
@@ -418,6 +430,15 @@ mod tests {
         let b = link_hash(0, 1, GENESIS, "{\"a\":2}");
         assert_ne!(a, b);
         assert_eq!(a.len(), 64);
+    }
+
+    #[test]
+    fn preflight_rejects_invalid_orders() {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+        assert!(live_preflight(5., 10., 0.1, now, "GO".into()).is_ok());
+        assert!(live_preflight(11., 10., 1., now, "GO".into()).is_err());
+        assert!(live_preflight(5., 10., 1., now, "HOLD".into()).is_err());
+        assert!(live_preflight(5., 10., 1., now - 60000, "GO".into()).is_err());
     }
 
     #[test]

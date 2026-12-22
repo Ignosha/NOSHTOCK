@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { reserveIntent } from "./broker/budget";
 /**
  * The desk: one path for every order, whoever proposed it.
@@ -319,6 +320,10 @@ export async function execute(p: PreparedOrder, opts: { override: boolean; by: "
         throw new Error("Live orders require GO and a clean broker review.");
       if (store.policy().version !== d.policyVersion || Date.now() - d.decidedAt > 30000 || Date.now() < d.decidedAt)
         throw new Error("Review expired or policy changed. Review again.");
+      await invoke("live_preflight", { notional: notionalOf(i), cap: store.policy().maxOrderNotional, quantity: i.quantity, reviewedAt: d.decidedAt, verdict: d.verdict });
+      const after = store.settings();
+      if (store.killSwitch() || store.accountScope(after) !== scope || store.policy().version !== d.policyVersion || Date.now()-d.decidedAt > 30000)
+        throw new Error("Desk changed during preflight. Review again.");
       if (!reserveIntent(i.id, localStorage))
         throw new Error("Already attempted. Check Robinhood before another order.");
       const ref_id = i.id;

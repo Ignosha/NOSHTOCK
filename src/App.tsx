@@ -1,3 +1,4 @@
+import Lab from "./pages/Lab";
 import { startRadar } from "./lib/newsRadar";
 import { Component, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isDesktop } from "./lib/native";
@@ -22,6 +23,7 @@ import Ledger from "./pages/Ledger";
 import Settings from "./pages/Settings";
 
 export type Route =
+  | { page: "lab" }
   | { page: "home" }
   | { page: "market" }
   | { page: "symbol"; symbol: string }
@@ -44,6 +46,7 @@ const NAV: { page: Route["page"]; label: string }[] = [
   { page: "futures", label: "Futures" },
   { page: "crypto", label: "Crypto" },
   { page: "analyst", label: "Autopilot" },
+  { page: "lab", label: "Lab" },
   { page: "ledger", label: "Ledger" },
 ];
 
@@ -280,6 +283,7 @@ export default function App() {
         return <NoshX go={setRoute} />;
       case "analyst":
         return <Analyst go={setRoute} />;
+      case "lab": return <Lab key={settings.rhAccount} />;
       case "ledger":
         return <Ledger />;
       case "settings":
