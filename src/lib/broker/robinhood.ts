@@ -330,11 +330,18 @@ export function rhBook(reply: any, symbol: string): { bids: { price: number; siz
 export function reviewAlerts(reply: any): string[] {
   const d = rhData(reply);
   const checks = d?.order_checks;
-  if (checks && typeof checks === "object" && Object.keys(checks).length) {
-    return [String(checks.alert_type ?? "ALERT") + ": " + JSON.stringify(checks).slice(0, 240)];
+  if (!d || reply?.isError || reply?.error || d.error || d.success === false || d.approved === false || d.ok === false)
+    return ["Broker did not approve this review"];
+  const issues: string[] = [];
+  for (const key of ["alerts", "warnings", "errors"]) {
+    if (!(key in Object(d))) continue;
+    if (!Array.isArray(d[key])) return ["Unrecognized broker " + key];
+    for (const a of d[key]) issues.push(String(a?.message ?? a?.alert_type ?? a ?? "Broker warning"));
   }
-  const alerts = listOf(d, ["alerts", "warnings"]);
-  return alerts.map((a: any) => (typeof a === "string" ? a : a.message ?? a.alert_type ?? JSON.stringify(a)));
+  if (issues.length) return issues;
+  if (!checks || typeof checks !== "object" || Array.isArray(checks))
+    return ["Missing or malformed broker order checks"];
+  return Object.keys(checks).length ? [String(checks.alert_type ?? "ALERT") + ": " + JSON.stringify(checks).slice(0, 240)] : [];
 }
 
 export interface RhAccount {

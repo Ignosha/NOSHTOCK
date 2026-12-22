@@ -35,3 +35,10 @@ jobs:
       - name: Unit and MCP bridge tests
         run: npx vitest run
       - run: npm run build
+      - name: Build the NOSHTOCK Connect bundle for Claude's desktop app
+        run: npm run build:connect
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NOSHTOCK-Connect
+          path: dist-connect/NOSHTOCK-Connect.mcpb
+          if-no-files-found: error
