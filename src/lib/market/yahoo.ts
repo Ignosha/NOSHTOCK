@@ -152,7 +152,7 @@ export async function getQuotes(symbols: string[]): Promise<Record<string, Quote
 
 interface SearchReply {
   quotes?: Array<{ symbol: string; shortname?: string; longname?: string; quoteType?: string; exchDisp?: string }>;
-  news?: Array<{ title: string; publisher: string; link: string; providerPublishTime: number }>;
+  news?: Array<{ title: string; publisher: string; link: string; providerPublishTime: number; relatedTickers?: string[] }>;
 }
 
 export async function search(query: string): Promise<SearchHit[]> {
@@ -177,6 +177,7 @@ export async function news(symbol: string, count = 8): Promise<NewsItem[]> {
     publisher: n.publisher,
     url: n.link,
     publishedAt: n.providerPublishTime * 1000,
+    related: Array.isArray(n.relatedTickers) ? n.relatedTickers : [],
   }));
 }
 

@@ -1,3 +1,4 @@
+import { startRadar } from "./lib/newsRadar";
 import { Component, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isDesktop } from "./lib/native";
 import { isHostedPreview } from "./lib/preview";
@@ -218,6 +219,7 @@ export default function App() {
   const [settings, setSettings] = useState(store.settings());
   const [kill, setKill] = useState(store.killSwitch());
   const [session, setSession] = useState(store.session());
+  useEffect(() => { if (session && isDesktop()) return startRadar(); }, [session, settings.venue, settings.rhAccount]);
   useEffect(() => {
     const f = () => {
       const next = store.session();

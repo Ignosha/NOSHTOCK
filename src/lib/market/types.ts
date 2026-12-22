@@ -40,6 +40,7 @@ export interface Series {
 export type RangeKey = "1D" | "1W" | "1M" | "3M" | "YTD" | "1Y" | "5Y";
 
 export interface NewsItem {
+  related?: string[];
   title: string;
   publisher: string;
   url: string;

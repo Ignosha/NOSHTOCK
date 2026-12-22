@@ -1,4 +1,5 @@
-import { useCallback, useState } from "react";
+import { radar } from "../lib/newsRadar";
+import { useEffect, useCallback, useState } from "react";
 import type { Nav } from "../App";
 import { RuleTable, Seg, Stamp, fmt, useTick } from "../components/ui";
 import { autopilot, policySummary, runCycle } from "../lib/agent/autopilot";
@@ -24,6 +25,12 @@ export default function Analyst({ go }: { go: Nav }) {
   const queue = autopilot.queue();
   const log = autopilot.log();
   const policy = store.policy();
+  const [, refresh] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => refresh(n => n+1), 5000);
+    return () => clearInterval(id);
+  }, []);
+  const report = radar();
   const swept = sweep.rows().length;
 
   return (
@@ -33,6 +40,17 @@ export default function Analyst({ go }: { go: Nav }) {
         <p className="page-sub">Nosh X researches the strongest names the quant model finds across the whole market, proposes trades with a thesis and sources, and the gate decides. It learns from its measured track record each cycle, and never holds the order tools.</p>
       </div>
 
+      <section className="panel stack">
+        <h3>News radar · research only</h3>
+        <p>Checks selected Yahoo headlines every minute while signed in on desktop. Signals require two publisher names within an hour, matching model direction and a 1% daily move. SELL requires a holding. No orders are sent.</p>
+        {!report ? "Waiting for a current scan…" : <>
+          <div>Checked {fmt.time(report.at)} · {report.account ?? "account unavailable"} · {report.failed} feed errors</div>
+          {!report.rows.length && <div>No matching single-stock headlines in the sampled feeds.</div>}
+          {report.rows.map(r => <button key={r.symbol} className="btn ghost" style={{textAlign:"left",whiteSpace:"normal",height:"auto"}} onClick={()=>go({page:"symbol",symbol:r.symbol})}>
+            <strong>{r.action} · {r.symbol}</strong> {r.title} · {r.publisher} · {fmt.time(r.at)} · {r.reason}
+          </button>)}
+        </>}
+      </section>
       <div className="grid cols-2">
         <div className="stack">
           <div className="label">Autonomy</div>
