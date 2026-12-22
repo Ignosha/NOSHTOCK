@@ -178,6 +178,11 @@ function Watchlist({ go }: { go: Nav }) {
 }
 
 export default function Home({ go }: { go: Nav }) {
+  const [extras, setExtras] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setExtras(true), 650);
+    return () => window.clearTimeout(timer);
+  }, []);
   const acct = useAsync(() => readAccount(), [], 60_000);
   const [range, setRange] = useState<RangeKey>("1D");
   const spy = useAsync(() => getSeries("SPY", range), [range], 60_000);
@@ -280,8 +285,8 @@ export default function Home({ go }: { go: Nav }) {
 
         <Section title="Market pulse" aside={<span className="faint" style={{ fontSize: 12 }}>sector ETFs · today</span>}>
           <div className="pulse-grid">
-            <SectorHeat go={go} />
-            <Regime />
+            {extras && <SectorHeat go={go} />}
+            {extras && <Regime />}
           </div>
         </Section>
 
@@ -310,7 +315,7 @@ export default function Home({ go }: { go: Nav }) {
         </Section>
       </div>
       <aside className="side">
-        <Watchlist go={go} />
+        {extras && <Watchlist go={go} />}
         <MarketStrip go={go} />
       </aside>
     </div>

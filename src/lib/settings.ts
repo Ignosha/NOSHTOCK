@@ -98,17 +98,21 @@ export const store = {
     window.dispatchEvent(new Event("noshtock:kill"));
   },
   /** Per-day counters: equity at the first reading of the day and trades sent. */
-  day(): { date: string; startEquity: number | null; trades: number } {
+  accountScope(s: Settings): string {
+    return s.venue === "paper" ? "paper" : JSON.stringify(["robinhood", s.rhAccount, s.rhRhsAccount]);
+  },
+  day(scope: string): { date: string; startEquity: number | null; trades: number } {
     const today = new Date().toISOString().slice(0, 10);
-    const d = read(K.day, { date: today, startEquity: null as number | null, trades: 0 });
+    const d = read(K.day + '.' + scope, { date: today, startEquity: null as number | null, trades: 0 });
     return d.date === today ? d : { date: today, startEquity: null, trades: 0 };
   },
-  saveDay(d: { date: string; startEquity: number | null; trades: number }) {
-    localStorage.setItem(K.day, JSON.stringify(d));
+  saveDay(scope: string, d: { date: string; startEquity: number | null; trades: number }) {
+    localStorage.setItem(K.day + '.' + scope, JSON.stringify(d));
   },
   snapshots(): { t: number; equity: number; venue: Venue }[] {
     try {
-      return JSON.parse(localStorage.getItem(K.snapshots) ?? "[]");
+      const rows = JSON.parse(localStorage.getItem(K.snapshots) ?? "[]");
+      return Array.isArray(rows) ? rows.filter(r => r && Number.isFinite(r.t) && Number.isFinite(r.equity)) : [];
     } catch {
       return [];
     }

@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { Section, Seg, Unfilled, fmt, useTick } from "../components/ui";
-import { ANTHROPIC_KEY } from "../lib/agent/analyst";
+import { ANTHROPIC_KEY } from "../lib/agent/key";
 import { paper } from "../lib/broker/paper";
 import { robinhood, rhAccounts, ROBINHOOD_MCP_URL, type RhAccount } from "../lib/broker/robinhood";
 import { DEFAULT_POLICY, type Policy } from "../lib/gate/policy";
-import { isDesktop, secrets } from "../lib/native";
+import { isDesktop, openExternal, secrets } from "../lib/native";
 import { store, type Settings as S } from "../lib/settings";
 
 type Field = { k: keyof Policy; label: string; kind: "pct" | "usd" | "num" | "bool" | "list"; help?: string };
@@ -113,7 +113,15 @@ function RobinhoodPanel({ s, save }: { s: S; save: (x: Partial<S>) => void }) {
   const [accounts, setAccounts] = useState<RhAccount[] | null>(null);
   const [err, setErr] = useState("");
   useEffect(() => {
-    if (robinhood.state === "connected") robinhood.accounts().then((r) => setAccounts(rhAccounts(r)), (e) => setErr((e as Error).message));
+    let current = true;
+    setAccounts(null);
+    setErr("");
+    if (robinhood.state === "connected") {
+      robinhood.accounts().then(r => {
+        if (current) setAccounts(rhAccounts(r));
+      }).catch(e => { if (current) setErr(e.message); });
+    }
+    return () => { current = false; };
   }, [robinhood.state]);
   const mask = (a: string) => `••••${a.slice(-4)}`;
 
@@ -122,6 +130,7 @@ function RobinhoodPanel({ s, save }: { s: S; save: (x: Partial<S>) => void }) {
       <p className="muted">
         Connects the desk — not the analyst — to Robinhood's agentic Trading MCP with OAuth in your browser. Orders can only reach the account Robinhood marks as agentic; you create that account in Robinhood on desktop first. Futures orders are not available through it.
       </p>
+      <p>1. Sign in through Robinhood. 2. Select an eligible account below. 3. Open Account → Transfers to check buying power while staying on Paper. Switching Venue to Robinhood enables real orders.</p>
       <div className="row">
         <span className={robinhood.state === "connected" ? "v-GO" : robinhood.state === "error" ? "v-NO-GO" : "faint"}>{robinhood.state}</span>
         {robinhood.state !== "connected" ? (
@@ -137,6 +146,7 @@ function RobinhoodPanel({ s, save }: { s: S; save: (x: Partial<S>) => void }) {
         )}
       </div>
       {(err || robinhood.error) && <div className="note" style={{ marginTop: 10 }}>{err || robinhood.error}</div>}
+      {accounts && !accounts.some(a => a.agentic_allowed) && <p>No eligible trading account found. Check your MCP account in Robinhood. Paper trading remains available.</p>}
       {accounts && (
         <table className="t" style={{ marginTop: 12 }}>
           <thead><tr><th>Account</th><th>Type</th><th>Agentic</th><th></th></tr></thead>
@@ -147,7 +157,7 @@ function RobinhoodPanel({ s, save }: { s: S; save: (x: Partial<S>) => void }) {
                 <td>{a.type}</td>
                 <td className={a.agentic_allowed ? "v-GO" : "faint"}>{a.agentic_allowed ? "yes" : "read-only"}</td>
                 <td className="r">
-                  {a.agentic_allowed && (s.rhAccount === a.account_number ? <span className="v-GO">selected</span> : <button className="btn sm" onClick={() => save({ rhAccount: a.account_number, rhRhsAccount: a.rhs_account_number })}>Use for trading</button>)}
+                  {a.agentic_allowed && (s.rhAccount === a.account_number ? <span className="v-GO">selected</span> : <button className="btn sm" onClick={() => save({ rhAccount: a.account_number, rhRhsAccount: a.rhs_account_number, venue: "paper", autonomy: "observe" })}>Select account</button>)}
                 </td>
               </tr>
             ))}
@@ -217,6 +227,7 @@ export default function Settings() {
   };
   const [wl, setWl] = useState(s.watchlist.join(", "));
   const [cash, setCash] = useState(String(paper.book().startingCash));
+  const [checkoutError, setCheckoutError] = useState("");
   const book = paper.book();
 
   return (
@@ -224,6 +235,7 @@ export default function Settings() {
       <h1 className="page-title">Settings</h1>
       {!isDesktop() && <Unfilled why="keychain, ledger and broker features need the desktop app (npm run tauri:dev)" />}
 
+      <RobinhoodPanel s={s} save={save} />
       <Section title="Venue">
         <Seg value={s.venue} options={["paper", "robinhood"] as const} onChange={(v) => save({ venue: v })} />
         <p className="muted">
@@ -242,9 +254,29 @@ export default function Settings() {
       </Section>
 
       <EnginePanel s={s} save={save} />
-      <RobinhoodPanel s={s} save={save} />
+
       <PolicyEditor />
 
+      <Section title="Research plans" aside={<span className="faint">Pricing preview · USD per month</span>}>
+        {[
+          ["Starter", "Market watchlists and paper trading", 49, "https://buy.stripe.com/test_bJe4gzfGogidbFA7GGes000"],
+          ["Pro", "Nosh X research and backtesting", 149, "https://buy.stripe.com/test_7sYcN565O2rn6lggdces003"],
+          ["Elite", "Options analysis and portfolio risk", 349, "https://buy.stripe.com/test_eVqeVdam4fe99xs8KKes001"],
+          ["Quant", "Market sweeps and decision history", 799, "https://buy.stripe.com/test_14A28r3XG8PL10W6CCes002"],
+        ].map(([name, focus, price, link]) => (
+          <div className="spread" key={name} style={{ padding: "12px 0", gap: 16 }}>
+            <div><strong>{name}</strong><div className="faint">{focus}</div></div>
+            <div className="row"><strong className="num">${price}</strong>
+              <button className="btn sm" onClick={() => {
+                setCheckoutError("");
+                openExternal(String(link)).catch(() => setCheckoutError("Could not open Stripe in your browser."));
+              }}>Test checkout ↗</button>
+            </div>
+          </div>
+        ))}
+        <p className="faint">Stripe sandbox only. Select Apple Pay in the browser if offered on your device. No real charges, subscriptions or brokerage deposits.</p>
+        {checkoutError && <p role="alert">{checkoutError}</p>}
+      </Section>
       <Section title="Data & universe">
         <div className="stack">
           <label className="spread"><span>SEC contact email (sent in the User-Agent to SEC EDGAR, as the SEC requires)</span><input className="input" style={{ width: 280 }} value={s.secContact} placeholder="you@example.com" onChange={(e) => save({ secContact: e.target.value.trim() })} /></label>

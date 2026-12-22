@@ -14,9 +14,8 @@
  *        autopilot → send GO orders; HOLD and NO-GO are never sent
  */
 import { buildDossier, forAnalyst } from "./dossier";
-import { research, type Proposal } from "./analyst";
+import type { Proposal } from "./analyst";
 import { loadMemory, memoryBrief } from "../noshx/memory";
-import { noshx, onToolUse } from "../noshx/agent";
 import { sweep } from "./sweep";
 import { execute, prepare, readAccount, type PreparedOrder } from "../desk";
 import { getChain, daysToExpiry } from "../market/cboe";
@@ -224,6 +223,7 @@ async function noshxCycle(openPositions: number) {
   const s = store.settings();
   const before = queue.length;
   say("info", "Nosh X is running the cycle");
+  const { noshx, onToolUse } = await import("../noshx/agent");
   const off = onToolUse((name) => TOOL_LOG[name] && say("info", `Nosh X: ${TOOL_LOG[name]}`));
   try {
     const r = await noshx.tradingCycle({
@@ -281,6 +281,7 @@ export async function runCycle(): Promise<void> {
     } catch (e) {
       brief = `Track record: unfilled (${(e as Error).message}).`;
     }
+    const { research } = await import("./analyst");
     const res = await research(dossiers.map(forAnalyst), `${policySummary(policy)}\n\n${brief}`, s);
     lastMemo = res.memo;
     await nativeLedger.append({ kind: "research", engine: res.engine, model: res.model, symbols, proposals: res.proposals, usage: res.usage ?? null });
@@ -355,6 +356,7 @@ export async function submitProposal(pr: Proposal, quantity?: number): Promise<{
   };
 }
 
+const approving = new Set<string>();
 export const autopilot = {
   queue: () => queue,
   log: () => log,
@@ -380,14 +382,27 @@ export const autopilot = {
   async approve(id: string, override: boolean) {
     const item = queue.find((q) => q.id === id);
     if (!item || item.status !== "pending") return;
-    // Re-judge with fresh inputs: approval never sends a stale decision.
-    const fresh = await prepare({ ...item.prepared.decision.intent, id: crypto.randomUUID(), createdAt: Date.now() });
-    item.prepared = fresh;
-    const r = await execute(fresh, { override, by: "person", stop: item.stop, target: item.target });
-    item.status = r.ok ? "sent" : "failed";
-    item.note = r.message;
-    say(r.ok ? "info" : "warn", r.message);
-    emit();
+    if (item.prepared.scope !== store.accountScope(store.settings())) {
+      item.status = "rejected";
+      item.note = "Account or venue changed. Create a new proposal.";
+      emit();
+      return;
+    }
+    if (approving.has(id)) return;
+    approving.add(id);
+    try {
+      // Re-judge with fresh inputs: approval never sends a stale decision.
+      const fresh = await prepare({ ...item.prepared.decision.intent, createdAt: Date.now() });
+      if (item.status !== "pending") return;
+      item.prepared = fresh;
+      const r = await execute(fresh, { override, by: "person", stop: item.stop, target: item.target });
+      item.status = r.ok ? "sent" : "failed";
+      item.note = r.message;
+      say(r.ok ? "info" : "warn", r.message);
+      emit();
+    } finally {
+      approving.delete(id);
+    }
   },
   reject(id: string) {
     const item = queue.find((q) => q.id === id);

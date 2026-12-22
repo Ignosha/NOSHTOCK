@@ -1,3 +1,5 @@
+import { invoke } from "@tauri-apps/api/core";
+import { reserveIntent } from "./broker/budget";
 /**
  * The desk: one path for every order, whoever proposed it.
  *
@@ -90,6 +92,7 @@ export async function readAccount(): Promise<AccountView> {
 }
 
 export interface PreparedOrder {
+  scope: string;
   decision: Decision;
   signal: Signal | null;
   contract: OptionContract | null;
@@ -99,12 +102,19 @@ export interface PreparedOrder {
 /** Read every live input the gate needs and judge the intent. Records the decision. */
 export async function prepare(intent: OrderIntent): Promise<PreparedOrder> {
   const s = store.settings();
+  if (!Number.isFinite(intent.quantity) || intent.quantity <= 0 || !Number.isFinite(notionalOf(intent)) || notionalOf(intent) <= 0)
+    throw new Error("Invalid quantity or price.");
+  if (intent.instrument === "equity" && intent.orderType === "limit" &&
+      (!intent.limitPrice || Number(intent.limitPrice.toFixed(2)) !== intent.limitPrice))
+    throw new Error("Enter an equity limit in whole cents.");
+  const scope = store.accountScope(s);
+  if (intent.venue !== s.venue) throw new Error("Venue changed. Create a new order.");
   const policy = store.policy();
   const account = await readAccount().catch(() => null);
-  const day = store.day();
+  const day = store.day(scope);
   if (account?.equity != null && day.startEquity == null) {
     day.startEquity = account.equity;
-    store.saveDay(day);
+    store.saveDay(scope, day);
   }
   if (account?.equity != null) store.addSnapshot(account.equity, account.venue);
 
@@ -220,7 +230,7 @@ export async function prepare(intent: OrderIntent): Promise<PreparedOrder> {
 
   const decision = await decide(intent, ctx);
   await nativeLedger.append({ kind: "decision", decision });
-  return { decision, signal, contract, optionId };
+  return { scope, decision, signal, contract, optionId };
 }
 
 function equityArgs(i: OrderIntent, account: string): EquityOrderArgs {
@@ -273,6 +283,10 @@ export interface ExecutionResult {
  */
 export async function execute(p: PreparedOrder, opts: { override: boolean; by: "person" | "autopilot"; stop?: number | null; target?: number | null }): Promise<ExecutionResult> {
   const d = p.decision;
+  const scope = p.scope;
+  const current = store.settings();
+  if (scope !== store.accountScope(current) || d.intent.venue !== current.venue)
+    return { ok: false, message: "Account or venue changed. Create a new order." };
   if (d.verdict === "NO-GO") return { ok: false, message: "NO-GO: the gate blocks this order." };
   if (d.verdict === "HOLD" && !(opts.override && opts.by === "person")) return { ok: false, message: "HOLD: needs a person to override deliberately." };
   if (store.killSwitch()) return { ok: false, message: "Kill switch engaged." };
@@ -302,7 +316,17 @@ export async function execute(p: PreparedOrder, opts: { override: boolean; by: "
     } else {
       const s = store.settings();
       if (!s.rhAccount) throw new Error("No agentic account selected");
-      const ref_id = crypto.randomUUID();
+      if (d.verdict !== "GO" || !d.rules.some(r => r.id === "review" && r.result === "GO"))
+        throw new Error("Live orders require GO and a clean broker review.");
+      if (store.policy().version !== d.policyVersion || Date.now() - d.decidedAt > 30000 || Date.now() < d.decidedAt)
+        throw new Error("Review expired or policy changed. Review again.");
+      await invoke("live_preflight", { notional: notionalOf(i), cap: store.policy().maxOrderNotional, quantity: i.quantity, reviewedAt: d.decidedAt, verdict: d.verdict });
+      const after = store.settings();
+      if (store.killSwitch() || store.accountScope(after) !== scope || store.policy().version !== d.policyVersion || Date.now()-d.decidedAt > 30000)
+        throw new Error("Desk changed during preflight. Review again.");
+      if (!reserveIntent(i.id, localStorage))
+        throw new Error("Already attempted. Check Robinhood before another order.");
+      const ref_id = i.id;
       const reply =
         i.instrument === "equity"
           ? await robinhood.placeEquity({ ...equityArgs(i, s.rhAccount), ref_id })
@@ -310,7 +334,10 @@ export async function execute(p: PreparedOrder, opts: { override: boolean; by: "
             ? await robinhood.placeCrypto({ ...cryptoArgs(i, s.rhRhsAccount), ref_id })
             : await robinhood.placeOption({ ...optionArgs(i, s.rhAccount, p.optionId ?? ""), ref_id });
       const order = reply?.data?.order ?? reply?.data ?? reply;
-      result = { ok: true, message: `Robinhood order ${order?.state ?? "sent"}: ${i.side} ${i.quantity} ${i.option?.occ ?? i.symbol}`, brokerOrderId: order?.id, price: (d.inputs.quote as any)?.price ?? i.estPrice };
+      if (!order?.id) throw new Error("No order ID returned. Check Robinhood before retrying.");
+      const state = String(order.state ?? "submitted").toLowerCase();
+      result = { ok: !["rejected","failed","canceled","cancelled","expired"].includes(state),
+        message: "Robinhood order " + order.id + " · " + state + ". Verify fills in Robinhood.", brokerOrderId: order.id };
     }
   } catch (e) {
     result = { ok: false, message: (e as Error).message };
@@ -326,9 +353,9 @@ export async function execute(p: PreparedOrder, opts: { override: boolean; by: "
     result,
   });
   if (result.ok) {
-    const day = store.day();
+    const day = store.day(scope);
     day.trades += 1;
-    store.saveDay(day);
+    store.saveDay(scope, day);
     notify("NOSHTOCK", result.message).catch(() => undefined);
   }
   return result;

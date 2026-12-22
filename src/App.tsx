@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Lab from "./pages/Lab";
+import { startRadar } from "./lib/newsRadar";
+import { Component, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isDesktop } from "./lib/native";
-import { isHostedPreview } from "./lib/noshx/agent";
+import { isHostedPreview } from "./lib/preview";
 import { search } from "./lib/market/yahoo";
 import { store } from "./lib/settings";
 import { robinhood } from "./lib/broker/robinhood";
@@ -21,6 +23,7 @@ import Ledger from "./pages/Ledger";
 import Settings from "./pages/Settings";
 
 export type Route =
+  | { page: "lab" }
   | { page: "home" }
   | { page: "market" }
   | { page: "symbol"; symbol: string }
@@ -43,6 +46,7 @@ const NAV: { page: Route["page"]; label: string }[] = [
   { page: "futures", label: "Futures" },
   { page: "crypto", label: "Crypto" },
   { page: "analyst", label: "Autopilot" },
+  { page: "lab", label: "Lab" },
   { page: "ledger", label: "Ledger" },
 ];
 
@@ -91,7 +95,7 @@ function AccountMenu({ go, onLogout }: { go: Nav; onLogout: () => void }) {
       {open && (
         <div className="acct-menu">
           <button onClick={() => pick({ page: "home" })}>Portfolio</button>
-          <button onClick={() => pick({ page: "transfers" })}>Transfers · ACH, debit, Apple Pay</button>
+          <button onClick={() => pick({ page: "transfers" })}>Transfers · Robinhood</button>
           <button onClick={() => pick({ page: "settings" })}>Settings</button>
           <hr />
           <div className="acct-status">
@@ -194,13 +198,37 @@ async function windowAction(a: "min" | "max" | "close") {
   if (a === "close") await w.close();
 }
 
+// Keep navigation and the kill switch available if a route chunk fails.
+class WorkspaceBoundary extends Component<{ children: ReactNode; screen: string }, { failed: boolean; reason: string }> {
+  state = { failed: false, reason: "" };
+  static getDerivedStateFromError(error: unknown) {
+    const reason = error instanceof Error ? error.message : "Unexpected rendering error";
+    return { failed: true, reason: reason.replace(/https?:\/\/\S+/g, "[URL]").slice(0, 180) };
+  }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <section className="note" role="alert">
+        <p>Couldn’t open {this.props.screen}. {this.state.reason}</p>
+        <button className="btn sm" onClick={() => this.setState({ failed: false, reason: "" })}>Retry screen</button>
+        <button className="btn sm" onClick={() => window.location.reload()}>Reload desk</button>
+      </section>
+    );
+  }
+}
+
 export default function App() {
   const [route, setRoute] = useState<Route>({ page: "home" });
   const [settings, setSettings] = useState(store.settings());
   const [kill, setKill] = useState(store.killSwitch());
   const [session, setSession] = useState(store.session());
+  useEffect(() => { if (session && isDesktop()) return startRadar(); }, [session, settings.venue, settings.rhAccount]);
   useEffect(() => {
-    const f = () => setSession(store.session());
+    const f = () => {
+      const next = store.session();
+      setSession(next);
+      setRoute({ page: next?.via === "robinhood" ? "settings" : "home" });
+    };
     window.addEventListener("noshtock:session", f);
     return () => window.removeEventListener("noshtock:session", f);
   }, []);
@@ -226,17 +254,19 @@ export default function App() {
 
   // Reconnect to Robinhood silently when a login is already saved.
   useEffect(() => {
-    if (!isDesktop()) return;
+    if (!isDesktop() || !session || (session.via !== "robinhood" && settings.venue !== "robinhood")) return;
+    let active = true;
     robinhood.hasSavedLogin().then((has) => {
-      if (has && robinhood.state === "disconnected") robinhood.connect().catch(() => undefined);
+      if (active && has && robinhood.state === "disconnected") robinhood.connect().catch(() => undefined);
     });
-  }, []);
+    return () => { active = false; };
+  }, [session, settings.venue]);
 
   const pending = autopilot.queue().filter((q) => q.status === "pending").length;
   const page = useMemo(() => {
     switch (route.page) {
       case "home":
-        return <Home go={setRoute} />;
+        return <Home key={JSON.stringify([settings.venue, settings.rhAccount, settings.rhRhsAccount, robinhood.state])} go={setRoute} />;
       case "market":
         return <Market go={setRoute} />;
       case "symbol":
@@ -253,12 +283,13 @@ export default function App() {
         return <NoshX go={setRoute} />;
       case "analyst":
         return <Analyst go={setRoute} />;
+      case "lab": return <Lab key={settings.rhAccount} />;
       case "ledger":
         return <Ledger />;
       case "settings":
         return <Settings />;
     }
-  }, [route]);
+  }, [route, settings.venue, settings.rhAccount, settings.rhRhsAccount, robinhood.state]);
 
   const winbtns = isDesktop() && (
     <div className="winbtns">
@@ -316,7 +347,9 @@ export default function App() {
               <a href="https://github.com/Ignosha/NOSHTOCK/actions/workflows/build.yml" target="_blank" rel="noreferrer">Download the desktop app</a>
             </div>
           )}
-          {page}
+          <WorkspaceBoundary screen={route.page}>
+            {page}
+          </WorkspaceBoundary>
         </div>
       </main>
     </div>

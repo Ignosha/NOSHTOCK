@@ -27,7 +27,8 @@ export default function Login() {
   async function viaRobinhood() {
     setErr("");
     try {
-      await robinhood.connect();
+      if (robinhood.state !== "connected") await robinhood.connect();
+      store.saveSettings({ ...store.settings(), venue: "paper", autonomy: "observe", rhAccount: "", rhRhsAccount: "" });
       store.setSession({ via: "robinhood", at: Date.now() });
     } catch (e) {
       setErr((e as Error).message);
@@ -103,7 +104,10 @@ export default function Login() {
 
           <div className="or"><span>or</span></div>
 
-          <button className="btn xl" onClick={() => store.setSession({ via: "paper", at: Date.now() })}>
+          <button className="btn xl" onClick={() => {
+            store.saveSettings({ ...store.settings(), venue: "paper" });
+            store.setSession({ via: "paper", at: Date.now() });
+          }}>
             Continue with paper
           </button>
           <p className="faint" style={{ fontSize: 12, lineHeight: 1.5 }}>

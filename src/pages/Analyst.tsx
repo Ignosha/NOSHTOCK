@@ -1,4 +1,6 @@
-import { useCallback, useState } from "react";
+import { observations } from "../lib/shadow";
+import { radar } from "../lib/newsRadar";
+import { useEffect, useCallback, useState } from "react";
 import type { Nav } from "../App";
 import { RuleTable, Seg, Stamp, fmt, useTick } from "../components/ui";
 import { autopilot, policySummary, runCycle } from "../lib/agent/autopilot";
@@ -24,6 +26,13 @@ export default function Analyst({ go }: { go: Nav }) {
   const queue = autopilot.queue();
   const log = autopilot.log();
   const policy = store.policy();
+  const [, refresh] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => refresh(n => n+1), 5000);
+    return () => clearInterval(id);
+  }, []);
+  const report = radar();
+  const history = observations().sort((a,b)=>b.at-a.at);
   const swept = sweep.rows().length;
 
   return (
@@ -33,6 +42,25 @@ export default function Analyst({ go }: { go: Nav }) {
         <p className="page-sub">Nosh X researches the strongest names the quant model finds across the whole market, proposes trades with a thesis and sources, and the gate decides. It learns from its measured track record each cycle, and never holds the order tools.</p>
       </div>
 
+      <section className="panel stack">
+        <h3>News radar · research only</h3>
+        <p>Checks selected Yahoo headlines every minute while signed in on desktop. Signals require two publisher names within an hour, matching model direction and a 1% daily move. SELL requires a holding. No orders are sent.</p>
+        {!report ? "Waiting for a current scan…" : <>
+          <div>Checked {fmt.time(report.at)} · {report.account ?? "account unavailable"} · {report.failed} feed errors</div>
+          {!report.rows.length && <div>No matching single-stock headlines in the sampled feeds.</div>}
+          {report.rows.map(r => <button key={r.symbol} className="btn ghost" style={{textAlign:"left",whiteSpace:"normal",height:"auto"}} onClick={()=>go({page:"symbol",symbol:r.symbol})}>
+            <strong>{r.action} · {r.symbol}</strong> {r.title} · {r.publisher} · {fmt.time(r.at)} · {r.reason}
+          </button>)}
+        </>}
+      </section>
+      <section className="panel stack">
+        <h3>Shadow journal · {history.length} observations</h3>
+        <p className="faint">Records the first directional signal per stock every 24 hours. Compares with the next available regular-session quote after 24 hours while the desk runs. Price moves only, no fills or fees.</p>
+        {history.slice(0,8).map(r=><div className="line num" key={r.symbol+r.at}>
+          <span>{fmt.time(r.at)} · {r.symbol} · {r.action}</span><span>{fmt.usd(r.entry)}</span>
+          <span>{r.mark ? fmt.pct(r.mark/r.entry-1) : "Pending"}</span>
+        </div>)}
+      </section>
       <div className="grid cols-2">
         <div className="stack">
           <div className="label">Autonomy</div>
