@@ -17,7 +17,7 @@ import { netFetch } from "../http";
 import { claudeCli, secrets } from "../native";
 import type { Settings } from "../settings";
 
-import { ANTHROPIC_KEY } from "./key";
+import { ANTHROPIC_KEY, API_CLIENT, explainClaude } from "./key";
 export { ANTHROPIC_KEY };
 
 export const ProposalSchema = z.object({
@@ -66,7 +66,7 @@ function dossierPrompt(dossier: unknown, policySummary: string) {
 async function anthropicClient(): Promise<Anthropic> {
   const apiKey = await secrets.get(ANTHROPIC_KEY);
   if (!apiKey) throw new Error("Add an Anthropic API key in Settings, or switch the analyst to the Claude Code engine.");
-  return new Anthropic({ apiKey, dangerouslyAllowBrowser: true, fetch: netFetch as any, maxRetries: 0, timeout: 90_000 });
+  return new Anthropic({ apiKey, dangerouslyAllowBrowser: true, fetch: netFetch as any, ...API_CLIENT });
 }
 
 export interface ResearchResult {
@@ -166,11 +166,15 @@ async function researchLocal(dossier: unknown, policySummary: string, s: Setting
 
 export function research(dossier: unknown, policySummary: string, s: Settings): Promise<ResearchResult> {
   if (s.engine === "local") return researchLocal(dossier, policySummary, s);
-  return s.engine === "cli" ? researchCli(dossier, policySummary, s) : researchApi(dossier, policySummary, s);
+  return (s.engine === "cli" ? researchCli(dossier, policySummary, s) : researchApi(dossier, policySummary, s)).catch((e) => { throw explainClaude(e); });
 }
 
 /** Free-form question about one symbol, answered against its dossier. */
-export async function ask(question: string, dossier: unknown, s: Settings): Promise<string> {
+export function ask(question: string, dossier: unknown, s: Settings): Promise<string> {
+  return answer(question, dossier, s).catch((e) => { throw s.engine === "local" ? e : explainClaude(e); });
+}
+
+async function answer(question: string, dossier: unknown, s: Settings): Promise<string> {
   const prompt = `Dossier:\n${JSON.stringify(dossier)}\n\nQuestion: ${question}\n\nAnswer in under 250 words. Cite sources for anything not in the dossier.`;
   if (s.engine === "local") {
     const { localText, shareable } = await import("./local");

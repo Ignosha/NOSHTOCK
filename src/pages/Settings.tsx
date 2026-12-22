@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Section, Seg, Unfilled, fmt, useAsync, useTick } from "../components/ui";
-import { ANTHROPIC_KEY } from "../lib/agent/key";
+import { ANTHROPIC_KEY, explainClaude } from "../lib/agent/key";
 import { netFetch } from "../lib/http";
 import { getQuotes } from "../lib/market/yahoo";
 import { freeModels, isOpenCode } from "../lib/agent/local";
@@ -227,8 +227,8 @@ function ClaudeCheck({ path }: { path: string }) {
       setState("Checking…");
       try {
         const env = JSON.parse(await claudeCli("Reply with the word OK.", path || undefined));
-        setState(env.is_error ? String(env.result ?? "Claude Code reported an error") : "✓ Connected to your Claude account");
-      } catch (e) { setState(String(e instanceof Error ? e.message : e)); }
+        setState(env.is_error ? explainClaude(new Error(String(env.result ?? "Claude Code reported an error"))).message : "✓ Connected to your Claude account");
+      } catch (e) { setState(explainClaude(e).message); }
     }}>Test my Claude account</button>
     <span role="status">{state}</span>
   </div>;
@@ -304,6 +304,8 @@ function EnginePanel({ s, save }: { s: S; save: (x: Partial<S>) => void }) {
           <div className="row">
             <span className="label">Model</span>
             <select className="input" style={{ width: 220 }} value={s.model} disabled={checking} onChange={(e) => {setStatus("");save({ model: e.target.value });}}>
+              <option value="claude-opus-5-6">Claude Opus 5.6</option>
+              <option value="claude-sonnet-5-6">Claude Sonnet 5.6</option>
               <option value="claude-opus-5-5">Claude Opus 5.5</option>
               <option value="claude-sonnet-5-5">Claude Sonnet 5.5</option>
               <option value="claude-haiku-5-5">Claude Haiku 5.5</option>

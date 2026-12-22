@@ -319,6 +319,8 @@ async fn claude_cli(prompt: String, binary: Option<String>) -> Result<String, St
     let bin = claude_binary(binary);
     tauri::async_runtime::spawn_blocking(move || {
         let out = std::process::Command::new(&bin)
+            // Use the Claude sign-in, never a stray billed key.
+            .env_remove("ANTHROPIC_API_KEY")
             .arg("-p")
             .arg(&prompt)
             .arg("--output-format")
@@ -360,7 +362,7 @@ async fn claude_agent(run: AgentRun) -> Result<String, String> {
     let bin = claude_binary(run.binary.clone());
     tauri::async_runtime::spawn_blocking(move || {
         let mut cmd = std::process::Command::new(&bin);
-        cmd.arg("-p")
+        cmd.env_remove("ANTHROPIC_API_KEY").arg("-p")
             .arg("--output-format")
             .arg("json")
             .arg("--append-system-prompt")

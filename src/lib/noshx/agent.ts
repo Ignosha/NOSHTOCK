@@ -11,7 +11,7 @@
  */
 import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
-import { ANTHROPIC_KEY } from "../agent/analyst";
+import { ANTHROPIC_KEY, API_CLIENT, explainClaude, trimHistory } from "../agent/analyst";
 import { netFetch } from "../http";
 import { bridge, claudeAgent, isDesktop, secrets, type BridgeInfo } from "../native";
 import { store } from "../settings";
@@ -145,7 +145,7 @@ async function chatApi(message: string, fresh = false): Promise<{ text: string; 
   const s = store.settings();
   const apiKey = await secrets.get(ANTHROPIC_KEY);
   if (!apiKey) throw new Error("No Anthropic API key. Add one in Settings, or switch Nosh X to your Claude account.");
-  const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true, fetch: netFetch as any, maxRetries: 0, timeout: 90_000 });
+  const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true, fetch: netFetch as any, ...API_CLIENT });
   const tools: Anthropic.Beta.Messages.BetaToolUnion[] = [
     ...DESK_TOOLS.map((t) => ({ name: t.name, description: t.description, input_schema: z.toJSONSchema(t.schema) as any })),
     { type: "web_search_20260318", name: "web_search", max_uses: 6 },
@@ -180,12 +180,12 @@ async function chatApi(message: string, fresh = false): Promise<{ text: string; 
       messages.push({ role: "user", content: results });
       continue;
     }
-    if (!fresh) apiHistory = messages.slice(-40);
+    if (!fresh) apiHistory = trimHistory(messages);
     const text = res.content.filter((b: any) => b.type === "text").map((b: any) => b.text).join("\n").trim();
     if (!text) throw new Error("Claude returned no text (" + res.stop_reason + "). Try a shorter question or change models in Settings.");
     return { text, meta: `API · ${model} · ${calls} tool calls` };
   }
-  if (!fresh) apiHistory = messages.slice(-40);
+  if (!fresh) apiHistory = trimHistory(messages);
   return { text: "I ran out of steps before finishing. Ask me to continue.", meta: `API · ${model}` };
 }
 
@@ -200,7 +200,7 @@ export const noshx = {
     if (!isDesktop()) throw new Error("Nosh X chat runs in the desktop app, or in the claude.ai preview on your Claude account. This browser page has no way to reach Claude.");
     const s = store.settings();
     if (s.engine === "local") throw new Error("Chat needs Claude, because it uses the live desk tools. The free AI runs Autopilot research and the questions on each stock page. Switch in Settings → Nosh X engine to chat.");
-    const r = s.engine === "cli" ? await chatAccount(message) : await chatApi(message);
+    const r = await (s.engine === "cli" ? chatAccount(message) : chatApi(message)).catch((e) => { throw explainClaude(e); });
     return { role: "noshx", text: r.text, at: Date.now(), meta: r.meta };
   },
   /**
@@ -218,7 +218,7 @@ export const noshx = {
 3. Find entries: ${opts.universe === "market" ? "call get_market_candidates" : `consider this watchlist: ${opts.watchlist.join(", ")}`}. Shortlist the strongest few with get_quant, then get_dossier and web search on the best. Check earnings dates and news.
 4. Propose at most ${opts.maxEntries} new BUY entries with propose_trade, only where the evidence is strong and your track record supports the conviction. Proposing nothing is fine.
 5. End with a short report: what you checked, what you proposed, each gate verdict and status, and what you passed on and why.`;
-    return s.engine === "cli" ? chatAccount(prompt, true) : chatApi(prompt, true);
+    return (s.engine === "cli" ? chatAccount(prompt, true) : chatApi(prompt, true)).catch((e) => { throw explainClaude(e); });
   },
   reset() {
     previewHistory = [];
