@@ -546,7 +546,7 @@ mod tests {
                 println!("     15-minute model {p:?} against bid {:?} ask {:?}, {}s left, spot {spot:?} strike {:?}", m.yes_bid, m.yes_ask, m.close - now(), m.floor);
             }
         }
-        match futures::markets(&db).await {
+        match futures::markets().await {
             Ok(ms) => {
                 let btc = ms.iter().find(|m| futures::coin_of(&m.ticker) == Some("BTC"));
                 let spot = engine().live().price(COINBASE, "BTC").unwrap_or(0.0);
@@ -590,7 +590,7 @@ mod tests {
             let mut ms = vec![];
             for _ in 0..6 {
                 let t = std::time::Instant::now();
-                let _ = get(&db, url, 0).await;
+                let _ = crate::feeds::get_now(url).await;
                 ms.push(t.elapsed().as_millis());
             }
             println!("     {name} request times, first includes connecting: {ms:?} ms");

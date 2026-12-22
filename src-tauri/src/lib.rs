@@ -478,7 +478,7 @@ async fn futures_open(app: AppHandle, ticker: String, long: bool, dollars: f64, 
         return Err("Enter an amount.".into());
     }
     let path = db_path(&app)?;
-    let perp = futures::markets(&path).await?.into_iter().find(|m| m.ticker == ticker).ok_or("That market is not trading.")?;
+    let perp = futures::markets().await?.into_iter().find(|m| m.ticker == ticker).ok_or("That market is not trading.")?;
     futures::open(&path, &perp, &futures::Idea { long, stop: 0.03, target: 0.06, why: "Placed by you" }, live, Some(dollars)).await
 }
 

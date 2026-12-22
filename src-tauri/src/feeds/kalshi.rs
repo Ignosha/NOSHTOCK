@@ -138,6 +138,12 @@ pub async fn programs(db_path: &Path) -> Result<Vec<Program>, String> {
     Ok(out)
 }
 
+/// The same list for orders that cannot wait their turn.
+pub async fn open_markets_now(series: &str) -> Result<Vec<Market>, String> {
+    let v = super::get_now(&format!("{HOST}{ROOT}/markets?status=open&limit=200&series_ticker={series}")).await?;
+    Ok(v["markets"].as_array().ok_or("no market list")?.iter().filter_map(read_market).collect())
+}
+
 pub async fn market(db_path: &Path, ticker: &str) -> Result<Market, String> {
     if !valid(ticker) {
         return Err("Invalid contract".into());

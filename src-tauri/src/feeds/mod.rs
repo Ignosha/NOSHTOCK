@@ -38,17 +38,47 @@ pub async fn get(db_path: &Path, url: &str, ttl: i64) -> Result<serde_json::Valu
     serde_json::from_str(&get_text(db_path, url, ttl).await?).map_err(|_| format!("{url}: not JSON"))
 }
 
+async fn fetch(url: &str) -> Result<String, String> {
+    let res = client()?.get(url).send().await.map_err(|e| format!("{url}: {e}"))?;
+    if !res.status().is_success() {
+        return Err(format!("{url}: HTTP {}", res.status().as_u16()));
+    }
+    res.text().await.map_err(|e| e.to_string())
+}
+
+/// Kalshi limits how often it can be asked. Scans take turns here, which
+/// leaves room for the requests that cannot wait.
+async fn pace() {
+    static NEXT: tokio::sync::Mutex<Option<tokio::time::Instant>> = tokio::sync::Mutex::const_new(None);
+    let mut next = NEXT.lock().await;
+    if let Some(t) = *next {
+        tokio::time::sleep_until(t).await;
+    }
+    *next = Some(tokio::time::Instant::now() + Duration::from_millis(150));
+}
+
+/// Straight to the source, ahead of the queue and never cached.
+pub async fn get_now(url: &str) -> Result<serde_json::Value, String> {
+    serde_json::from_str(&fetch(url).await?).map_err(|_| format!("{url}: not JSON"))
+}
+
 pub async fn get_text(db_path: &Path, url: &str, ttl: i64) -> Result<String, String> {
     if ttl > 0 {
         if let Some(hit) = db::cached(&db::open(db_path)?, url, now() - ttl) {
             return Ok(hit);
         }
     }
-    let res = client()?.get(url).send().await.map_err(|e| format!("{url}: {e}"))?;
-    if !res.status().is_success() {
-        return Err(format!("{url}: HTTP {}", res.status().as_u16()));
+    let kalshi = url.contains("kalshi.com");
+    if kalshi {
+        pace().await;
     }
-    let body = res.text().await.map_err(|e| e.to_string())?;
+    let mut got = fetch(url).await;
+    if kalshi && got.as_ref().is_err_and(|e| e.ends_with("HTTP 429")) {
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        pace().await;
+        got = fetch(url).await;
+    }
+    let body = got?;
     if ttl > 0 {
         db::cache(&db::open(db_path)?, url, &body, now())?;
     }

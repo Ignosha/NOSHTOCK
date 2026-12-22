@@ -128,7 +128,7 @@ async fn arm(db: &Path) -> Result<usize, String> {
         }
     };
     // Every series, and the cash to pay with, in one round trip.
-    let (books, _) = tokio::join!(futures_util::future::join_all(SERIES.iter().map(|(s, _)| kalshi::open_markets(db, s))), warm);
+    let (books, _) = tokio::join!(futures_util::future::join_all(SERIES.iter().map(|(s, _)| kalshi::open_markets_now(s))), warm);
     let mut contracts = vec![];
     for ((_, coin), ms) in SERIES.iter().zip(books) {
         contracts.extend(ms.unwrap_or_default().into_iter().filter(|m| (60..185).contains(&(m.close - now()))).map(|m| (m, *coin)));
@@ -155,7 +155,7 @@ pub async fn run(db: PathBuf) {
             Ok(n) => engine().note("lag", format!("watching {n} contracts, {left}s left")),
             Err(e) => engine().note("lag", e),
         }
-        tokio::time::sleep(Duration::from_millis(700)).await;
+        tokio::time::sleep(Duration::from_millis(1_000)).await;
     }
 }
 

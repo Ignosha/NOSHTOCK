@@ -59,8 +59,8 @@ pub fn coin_of(ticker: &str) -> Option<&'static str> {
     BASE.into_iter().find(|c| t == format!("{c}PERP"))
 }
 
-pub async fn markets(path: &Path) -> Result<Vec<Perp>, String> {
-    let v = crate::feeds::get(path, "https://external-api.kalshi.com/trade-api/v2/margin/markets?status=active", 0).await?;
+pub async fn markets() -> Result<Vec<Perp>, String> {
+    let v = crate::feeds::get_now("https://external-api.kalshi.com/trade-api/v2/margin/markets?status=active").await?;
     Ok(v["markets"].as_array().ok_or("no futures list")?.iter().filter_map(read_perp).collect())
 }
 
@@ -279,7 +279,7 @@ pub async fn open(path: &Path, perp: &Perp, idea: &Idea, live: bool, asked: Opti
 pub async fn close(path: &Path, id: &str, why: &str) -> Result<String, String> {
     let _one = LOCK.lock().await;
     let mut p = read_all(path)?.into_iter().find(|p| p.id == id && is_open(p)).ok_or("no such open position")?;
-    let perp = markets(path).await?.into_iter().find(|m| m.ticker == p.ticker).ok_or("no live price for this market")?;
+    let perp = markets().await?.into_iter().find(|m| m.ticker == p.ticker).ok_or("no live price for this market")?;
     let mut price = if p.long { perp.bid } else { perp.ask };
     if p.live {
         let keys = engine().keys().ok_or("Kalshi is not connected")?;
@@ -333,7 +333,7 @@ pub async fn run(path: PathBuf) {
         if open_now.is_empty() && now() - listed_at < 15 {
             continue;
         }
-        let ms = match markets(&path).await {
+        let ms = match markets().await {
             Ok(m) => m,
             Err(e) => {
                 engine().note("futures", e);
