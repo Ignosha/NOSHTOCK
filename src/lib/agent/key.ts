@@ -22,7 +22,7 @@ export function explainClaude(e: unknown): Error {
 }
 
 /** Keep recent turns, starting at something the person typed: a history that opens on a tool result is rejected. */
-export function trimHistory<T extends { role: string; content: unknown }>(messages: T[], max = 40): T[] {
+export function trimHistory<T extends { role: string; content?: unknown }>(messages: T[], max = 40): T[] {
   const start = Math.max(0, messages.length - max);
   const i = messages.findIndex((m, k) => k >= start && m.role === "user" && typeof m.content === "string");
   return i < 0 ? [] : messages.slice(i);
