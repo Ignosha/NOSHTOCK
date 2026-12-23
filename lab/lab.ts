@@ -78,31 +78,13 @@ const app = (cs: string[]) => () => { let cost = 0, high = 0; const P = { stopAt
     if (h) { const i = at(h, t); if (i == null) return null; const p = cls[h][i]; if (!cost) cost = data[h][i].o; high = Math.max(high, p, cost); const s = sig(h, i); const why = exitReason({ sleeve: "active", price: p, prevClose: cls[h][i - 1], avgCost: cost, atr: atr(data[h].slice(Math.max(0, i - 60), i + 1) as any, 14)!, high, stance: s.stance, composite: s.composite, policy: P }); if (why) { cost = 0; high = 0; return {}; } return null; }
     cost = 0; high = 0; const best = cs.map((c) => ({ c, i: at(c, t) })).filter((x) => x.i != null && x.i! > 60).map((x) => ({ c: x.c, s: sig(x.c, x.i!).composite ?? -999 })).filter((x) => x.s >= 25).sort((a, b) => b.s - a.s)[0]; return best ? { [best.c]: 1 } : null; }) as S; };
 const four = COINS.slice(0, 4);
-const list: [string, () => S][] = [
-  ["Hold BTC", hold({ "BTC-USD": 1 })], ["Hold BTC+ETH", hold({ "BTC-USD": .5, "ETH-USD": .5 })],
-  ["App today: score, 4 coins", app(four)], ["App today: score, 10 coins", app(COINS)],
-  ["BTC over 50-day", smaRule("BTC-USD", 50)], ["BTC over 50-day, 3% band", smaRule("BTC-USD", 50, .03)], ["BTC over 100-day, 3% band", smaRule("BTC-USD", 100, .03)], ["BTC over 200-day, 3% band", smaRule("BTC-USD", 200, .03)],
-  ["ETH over 50-day, 3% band", smaRule("ETH-USD", 50, .03)],
-  ["Breakout 20/10 BTC", donch(["BTC-USD"], 20, 10)], ["Breakout 55/20 BTC", donch(["BTC-USD"], 55, 20)], ["Breakout 55/20 BTC+ETH", donch(["BTC-USD", "ETH-USD"], 55, 20)], ["Breakout 55/20 4 coins", donch(four, 55, 20)], ["Breakout 20/10 4 coins", donch(four, 20, 10)],
-  ["Rotate 4: 28d top1 wk btc50", rot(four, 28, 50, 1, 2, 7, true)], ["Rotate 10: 28d top1 wk btc50", rot(COINS, 28, 50, 1, 3, 7, true)], ["Rotate 10: 28d top2 wk btc50", rot(COINS, 28, 50, 2, 4, 7, true)], ["Rotate 10: 28d top3 wk btc50", rot(COINS, 28, 50, 3, 5, 7, true)], ["Rotate 4: 28d top2 wk btc50", rot(four, 28, 50, 2, 3, 7, true)], ["Rotate 10: 90d top2 wk btc100", rot(COINS, 90, 100, 2, 4, 7, true)],
-];
+const multi = (cs: string[], n: number, band: number) => () => ((t, held) => { const w: W = {}; for (const c of cs) { const i = at(c, t); if (i == null) continue; const a = sma(cls[c], n, i); if (a == null) continue; const x = cls[c][i] / a - 1; if (held[c] ? x >= -band : x > band) w[c] = 1 / cs.length; } return w; }) as S;
+const list: [string, () => S][] = [["Hold BTC", hold({ "BTC-USD": 1 })],
+  ...[50, 70, 80, 100, 120, 150, 200].flatMap((n) => [0.02, 0.03, 0.05].map((b) => [`BTC ${n}d band ${b}`, smaRule("BTC-USD", n, b)] as [string, () => S])),
+  ...[80, 100, 120].map((n) => [`ETH ${n}d band .03`, smaRule("ETH-USD", n, .03)] as [string, () => S]), ["SOL 100d band .03", smaRule("SOL-USD", 100, .03)], ["XRP 100d band .03", smaRule("XRP-USD", 100, .03)],
+  ["BTC+ETH 100d", multi(["BTC-USD", "ETH-USD"], 100, .03)], ["4 coins 100d", multi(four, 100, .03)], ["10 coins 100d", multi(COINS, 100, .03)]];
 const P1 = Date.UTC(2018, 0, 1), P2 = Date.UTC(2022, 0, 1);
 for (const [n, a, b] of [["EARLY 2018-2021", P1, P2], ["LATER 2022-now (unseen)", P2, now], ["LAST 12 MONTHS", now - 365 * D, now]] as const) { console.log("\n== " + n); for (const [k, s] of list) run(k, s, a, b); }
 console.log("\n== NOW"); for (const c of COINS) { const i = data[c].length - 1; const s = computeSignal(c, data[c].slice(-731) as any); console.log(c, "close", cls[c][i], "score", s.composite, s.stance, "50d", above(c, i, 50), "100d", above(c, i, 100), "200d", above(c, i, 200), "28d", (100 * ret(c, i, 28)!).toFixed(1) + "%", "55-high", cls[c][i] >= Math.max(...cls[c].slice(i - 55, i)), "atr%", (100 * s.atr! / cls[c][i]).toFixed(1)); }
-// The five-minute breakout, without the order-book part (no free history of it).
-console.log("\n== FIVE-MINUTE BREAKOUT, last 12 months, net of fees");
-const st = (x: number[]) => { const m = x.reduce((a, b) => a + b, 0) / x.length; return [m, Math.sqrt(x.reduce((a, b) => a + (b - m) ** 2, 0) / x.length)]; };
-for (const c of ["BTC-USD", "ETH-USD", "SOL-USD", "XRP-USD", "DOGE-USD", "AVAX-USD"]) {
-  const b = await candles(c, 300, now - 365 * D, now); const res: number[] = [];
-  for (let i = 60; i < b.length - 2; i++) {
-    const vol = b.slice(i - 36, i).map((x) => x.v); const [m, sd] = st(vol); if (!(sd > 0) || (b[i].v - m) / sd < 3) continue;
-    const width = (k: number) => { const [a, s] = st(b.slice(k - 20, k).map((x) => x.c)); return [a + 2 * s, s / a]; };
-    const [up, w0] = width(i); if (b[i].c <= up) continue; const ws = Array.from({ length: 29 }, (_, k) => width(i - k)[1]).sort((x, y) => x - y); if (w0 > ws[14] * 1.0001) continue;
-    let a5 = 0; for (let k = i - 14; k < i; k++) a5 += Math.max(b[k].h - b[k].l, Math.abs(b[k].h - b[k - 1].c), Math.abs(b[k].l - b[k - 1].c)); a5 /= 14;
-    const cost = b[i + 1].o; let high = cost, left = 1, got = 0, j = i + 1, took = false;
-    for (; j < b.length - 1 && left > 0; j++) { high = Math.max(high, b[j].c); const x = breakoutExit({ price: b[j].c, avgCost: cost, high, atr5: a5, took }); if (x) { const q = x.sell === "half" ? left / 2 : left; got += q * b[j + 1].o * (1 - FEE); left -= q; took = true; } }
-    got += left * b[j].c * (1 - FEE); res.push(got / (cost * (1 + FEE)) - 1); i = j;
-  }
-  const g = res.map((x) => (1 + x) * (1 + FEE) / (1 - FEE) - 1);
-  console.log(c, b.length, "bars", res.length, "trades, average before fees", (100 * st(g)[0]).toFixed(2) + "%", "after", (100 * st(res)[0]).toFixed(2) + "%", "wins", res.filter((x) => x > 0).length);
-}
+for (const c of COINS) { const i = data[c].length - 1; console.log(c, new Date(data[c][i].t).toISOString(), "50d", sma(cls[c], 50, i)!.toFixed(4), "100d", sma(cls[c], 100, i)!.toFixed(4), "200d", sma(cls[c], 200, i)!.toFixed(4)); }
+for (const f of [0, .0012, .0097]) { console.log("fee", f); run("BTC 100d", smaRule("BTC-USD", 100, .03), P1, now, f); }
