@@ -118,7 +118,7 @@ pub async fn run(db: PathBuf) {
                 continue;
             }
             fired.insert(s.coin.clone(), now());
-            engine().opp("Breakout", s.coin.clone(), format!("volume {:.1}σ, buyers {:.0}% of the book, above {:.6}", s.z, s.share * 100.0, s.upper), "sent to the gate".into());
+            engine().opp("Breakout", s.coin.clone(), format!("volume {:.1}σ, buyers {:.0}% of the book, above {:.6}", s.z, s.share * 100.0, s.upper), "watched; bought only if breakouts are switched on".into());
             crate::host::emit("breakout", s);
         }
     }

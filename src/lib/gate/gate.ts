@@ -13,6 +13,7 @@ import type { Signal } from "../quant/signals";
 import type { OptionContract } from "../market/cboe";
 import { daysToExpiry } from "../market/cboe";
 import { MIN_FRACTIONAL_ORDER_USD } from "../quant/fit";
+import { TREND_COIN, TREND_DAYS, trendBuys, type Trend } from "../quant/trend";
 import { CORE_SYMBOL } from "../agent/sleeves";
 import { canonical, sha256Hex, type Policy, policyHash } from "./policy";
 
@@ -30,7 +31,7 @@ export interface RuleResult {
 export interface OrderIntent {
   id: string;
   createdAt: number;
-  origin: "analyst" | "person" | "exit-rule" | "rules" | "core" | "moonshot" | "breakout";
+  origin: "analyst" | "person" | "exit-rule" | "rules" | "core" | "moonshot" | "breakout" | "trend" | "test";
   venue: "paper" | "robinhood";
   instrument: "equity" | "option" | "crypto";
   symbol: string;
@@ -70,6 +71,8 @@ export interface GateContext {
   earnings?: string | null;
   /** Inside the automatic buying hours; null when the hours are unknown. */
   inWindow?: boolean | null;
+  /** Bitcoin's daily trend, read only for a trend order. */
+  trend?: Trend | null;
   /** Other moonshots already open. */
   openMoonshots?: number;
 }
@@ -84,6 +87,9 @@ export interface Decision {
   receipt: string; // SHA-256 over canonical {intent, rules, policyHash, inputs}
   inputs: Record<string, unknown>;
 }
+
+/** The most a real-money connection test may spend. */
+export const TEST_LIMIT_USD = 2;
 
 const usd = (x: number) => `$${x.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
 const pct = (x: number, d = 1) => `${(x * 100).toFixed(d)}%`;
@@ -103,7 +109,9 @@ export function evaluateRules(intent: OrderIntent, ctx: GateContext, now = Date.
   const core = intent.origin === "core";
   const moon = intent.origin === "moonshot";
   const breakout = intent.origin === "breakout";
-  const maxWeight = core ? p.corePct + 0.02 : moon ? p.moonshotPct : intent.instrument === "crypto" && p.cryptoPct > 0 ? p.cryptoPct : p.maxPositionPct;
+  const trend = intent.origin === "trend";
+  const test = intent.origin === "test";
+  const maxWeight = test ? 1 : core ? p.corePct + 0.02 : moon ? p.moonshotPct : intent.instrument === "crypto" && p.cryptoPct > 0 ? p.cryptoPct : p.maxPositionPct;
   const minPrice = moon ? 1 : p.minPrice;
   const maxVol = moon ? Math.max(2.5, p.maxAnnualVol) : p.maxAnnualVol;
   const minScore = moon ? Math.max(40, p.minCompositeScore) : p.minCompositeScore;
@@ -177,6 +185,12 @@ export function evaluateRules(intent: OrderIntent, ctx: GateContext, now = Date.
   } else if (opening && p.corePct > 0 && sym === CORE_SYMBOL && intent.origin !== "person") {
     r.push(rule("sleeve", "Growth core", sym, "core only", "NO-GO", "SPY is held by the growth core."));
   }
+  if (opening && trend) {
+    const ok = sym === TREND_COIN && trendBuys(ctx.trend ?? null);
+    r.push(rule("trend", `${TREND_DAYS}-day trend`, ctx.trend ? pct(ctx.trend.gap) : "unfilled", "> 3% above", ok ? "GO" : "NO-GO", ok ? "Bitcoin's last daily close is above its trend." : "Bitcoin is only bought after a daily close above its trend."));
+  }
+  if (opening && test)
+    r.push(rule("test", "Connection test", usd(notional), `≤ ${usd(TEST_LIMIT_USD)} of ${TREND_COIN}`, sym === TREND_COIN && notional <= TEST_LIMIT_USD ? "GO" : "NO-GO", "A tiny order the person asked for, sold again straight away. No strategy is involved."));
   if (opening && ctx.badNews) r.push(rule("news", "Bad news", "found", "none", intent.origin === "person" ? "HOLD" : "NO-GO", ctx.badNews));
 
   if (opening && !core && intent.instrument !== "crypto" && p.earningsBlackoutDays > 0 && ctx.earnings) {
@@ -233,12 +247,13 @@ export function evaluateRules(intent: OrderIntent, ctx: GateContext, now = Date.
       : rule("price", "Minimum price", usd(px), `≥ ${usd(minPrice)}`, "NO-GO", "Below the minimum price."));
     const s = ctx.signal;
     if (breakout) r.push(rule("score", "Quant composite", String(s?.composite ?? "unfilled"), "any", "SKIP", "A breakout is judged on five-minute volume, not the daily model."));
+    else if (trend || test) r.push(rule("score", "Quant composite", String(s?.composite ?? "unfilled"), "any", "SKIP", trend ? "The crypto rule follows the 100-day trend. This score lost money on crypto in testing." : "A test does not need a signal."));
     else if (core) r.push(rule("score", "Quant composite", String(s?.composite ?? "unfilled"), "any", "SKIP", "The core is held through all conditions."));
     else if (!s || s.composite == null) r.push(rule("score", "Quant composite", "unfilled", `≥ ${minScore}`, "HOLD", "Not enough history to score."));
     else r.push(s.composite >= minScore
       ? rule("score", "Quant composite", String(s.composite), `≥ ${minScore}`, "GO", `Model stance ${s.stance}.`)
       : rule("score", "Quant composite", String(s.composite), `≥ ${minScore}`, intent.origin === "person" ? "HOLD" : "NO-GO", "The model does not support this entry."));
-    if (s?.vol20 != null && !breakout) r.push(s.vol20 <= maxVol
+    if (s?.vol20 != null && !breakout && !trend && !test) r.push(s.vol20 <= maxVol
       ? rule("vol", "Realised volatility", pct(s.vol20, 0), `≤ ${pct(maxVol, 0)}`, "GO", "Volatility within tolerance.")
       : rule("vol", "Realised volatility", pct(s.vol20, 0), `≤ ${pct(maxVol, 0)}`, "HOLD", "Too volatile for the policy."));
     if (intent.origin === "analyst") {
@@ -347,6 +362,7 @@ export async function decide(intent: OrderIntent, ctx: GateContext, now = Date.n
     cryptoChecks: ctx.cryptoChecks ?? null,
     inWindow: ctx.inWindow ?? null,
     openMoonshots: ctx.openMoonshots ?? 0,
+    trend: ctx.trend ?? null,
     killSwitch: ctx.killSwitch,
   };
   const receipt = await sha256Hex(canonical({ intent, rules, verdict, policyHash: ph, policyVersion: ctx.policy.version, inputs, decidedAt: now }));

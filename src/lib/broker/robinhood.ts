@@ -16,6 +16,7 @@ import { OAUTH_REDIRECT, oauthListen, openExternal, secrets, type OAuthCallback 
 
 export const ROBINHOOD_MCP_URL = "https://agent.robinhood.com/mcp/trading";
 export const KEYCHAIN_LOCKED = "Your saved Robinhood sign-in could not be read from the macOS keychain. Reopen NOSHTOCK and choose Always Allow when macOS asks.";
+export const SIGN_IN_AGAIN = "Your Robinhood sign-in has expired. Press Connect Robinhood.";
 const S_CLIENT = "robinhood.mcp.client";
 const S_TOKENS = "robinhood.mcp.tokens";
 
@@ -61,7 +62,10 @@ class DeskOAuthProvider implements OAuthClientProvider {
   async saveTokens(tokens: OAuthTokens) {
     await secrets.set(S_TOKENS, JSON.stringify(tokens));
   }
+  /** Only a person's press may open the browser. Reconnecting in the background never does. */
+  interactive = false;
   async redirectToAuthorization(url: URL) {
+    if (!this.interactive) throw new Error(SIGN_IN_AGAIN);
     // Listen first, then open the browser, so the redirect cannot arrive early.
     this.pendingCallback = (await oauthListen()).callback;
     await openExternal(url.toString());
@@ -100,6 +104,12 @@ function payload(result: any): any {
   }
 }
 
+/** The server no longer knows this session, or the connection was already closed: nothing was processed. */
+export function sessionEnded(e: unknown): boolean {
+  const { code, message = "" } = (e ?? {}) as { code?: number; message?: string };
+  return code === 404 || (code === 400 && /session/i.test(message)) || message === "Not connected";
+}
+
 export class RobinhoodMcp {
   private client: Client | null = null;
   private provider = new DeskOAuthProvider();
@@ -129,17 +139,25 @@ export class RobinhoodMcp {
     }
   }
 
-  async connect(): Promise<void> {
+  /** Trying again by itself cannot help: a person has to sign in or unlock the keychain. */
+  get needsPerson() {
+    return this.error === SIGN_IN_AGAIN || this.error === KEYCHAIN_LOCKED;
+  }
+
+  async connect(opts: { silent?: boolean } = {}): Promise<void> {
     if (this.state === "connecting" || this.state === "awaiting-browser") throw new Error("Sign-in already in progress.");
     if (this.state === "connected") return;
     this.set("connecting");
     this.tools = [];
+    this.provider.interactive = !opts.silent;
     try {
       await this.startSession();
     } catch (err) {
       this.provider.pendingCallback = null;
       this.set("error", err instanceof Error ? err.message : "Robinhood sign-in failed. Try again.");
       throw err;
+    } finally {
+      this.provider.interactive = false;
     }
   }
 
@@ -208,8 +226,31 @@ export class RobinhoodMcp {
 
   async call<T = any>(base: string, args: Record<string, unknown> = {}): Promise<T> {
     if (!this.client) throw new Error("Robinhood is not connected");
-    const res = await this.client.callTool({ name: this.resolveTool(base), arguments: args });
-    return payload(res) as T;
+    const send = () => this.client!.callTool({ name: this.resolveTool(base), arguments: args });
+    try {
+      return payload(await send()) as T;
+    } catch (e) {
+      if ((e as Error)?.message === SIGN_IN_AGAIN) this.set("error", SIGN_IN_AGAIN);
+      if (!sessionEnded(e)) throw e;
+      // Robinhood ended the session, so it never saw this request. Open a new one and send it once more.
+      await this.reopen();
+      return payload(await send()) as T;
+    }
+  }
+
+  private reopening: Promise<void> | null = null;
+  private reopen(): Promise<void> {
+    this.reopening ??= (async () => {
+      const old = this.client;
+      try {
+        await this.startSession();
+        await old?.close().catch(() => undefined);
+      } catch (e) {
+        this.set("error", (e as Error).message);
+        throw e;
+      }
+    })().finally(() => { this.reopening = null; });
+    return this.reopening;
   }
 
   has(base: string) {

@@ -35,7 +35,8 @@ export function readiness(f: ReadinessFacts): Check[] {
   add("Robinhood MCP", f.broker.state === "connected", "Connected.", `${f.broker.state}. Settings → Robinhood → Connect.`);
   if (f.broker.state === "connected") add("Order permission", f.broker.canPlaceEquity, "Robinhood offers the stock order tool.", "Robinhood did not offer a stock order tool to this connection.");
   add("Agentic account", !!s.rhAccount, `••••${s.rhAccount.slice(-4)} selected.`, "None selected. Settings → Robinhood → Select account.");
-  add("Venue", live, "Live, real money.", "Paper: orders are simulated. Press “Go live with real money” above.");
+  if (p.cryptoFocus) add("Crypto account", !!s.rhRhsAccount, "Robinhood crypto is linked.", "Not linked yet. Press “Start real trading” and it is filled in for you.");
+  add("Venue", live, "Live, real money.", "Paper: orders are simulated. Press “Start real trading” above.");
   if (live) {
     const a = f.account;
     const bp = a?.buyingPower ?? null;

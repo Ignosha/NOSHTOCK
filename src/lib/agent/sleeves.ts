@@ -5,7 +5,7 @@
 import type { Policy } from "../gate/policy";
 
 export const CORE_SYMBOL = "SPY";
-export type Sleeve = "core" | "moonshot" | "breakout" | "active";
+export type Sleeve = "core" | "moonshot" | "breakout" | "trend" | "active";
 interface Mark {
   sleeve: Sleeve;
   high: number;
@@ -44,7 +44,7 @@ export const marks = {
   sleeve(scope: string, symbol: string, policy: Policy): Sleeve {
     if (symbol.toUpperCase() === CORE_SYMBOL && policy.corePct > 0) return "core";
     const s = all()[id(scope, symbol)]?.sleeve;
-    return s === "moonshot" || s === "breakout" ? s : "active";
+    return s === "moonshot" || s === "breakout" || s === "trend" ? s : "active";
   },
   get: (scope: string, symbol: string): Mark | null => all()[id(scope, symbol)] ?? null,
   patch(scope: string, symbol: string, p: Partial<Mark>) {

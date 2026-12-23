@@ -45,7 +45,9 @@ export interface Policy {
   // growth plan
   corePct: number; // of equity held in SPY through ups and downs; 0 = off
   moonshotPct: number; // most of equity in one high-risk stock; 0 = off
-  cryptoPct: number; // most of equity in crypto, traded around the clock; 0 = off
+  cryptoPct: number; // of equity in Bitcoin while its trend is up; 0 = off
+  cryptoFocus: boolean; // crypto first: no moonshots, news buys or stock research
+  cryptoBreakouts: boolean; // buy five-minute volume jumps; fees made these lose in testing
   maxOrderPct: number; // the order cap follows equity at this share; 0 = the dollar cap stays fixed
   edges: boolean; // arbitrage, lag, tail, spread and incentive orders on Kalshi
   futures: boolean; // trade Kalshi perpetual futures, on paper unless futuresLive
@@ -94,6 +96,8 @@ export const DEFAULT_POLICY: Policy = {
   corePct: 0,
   moonshotPct: 0,
   cryptoPct: 0,
+  cryptoFocus: false,
+  cryptoBreakouts: false,
   maxOrderPct: 0,
   edges: true,
   futures: true,
@@ -133,6 +137,23 @@ export const SMALL_ACCOUNT_LIMITS: Partial<Policy> = {
   allowOptions: false,
   allowShort: false,
 };
+
+/** Crypto first: up to 70% in Bitcoin while its trend is up, 25% in SPY, the rest in cash for fees. */
+export const CRYPTO_FOCUS: Partial<Policy> = {
+  cryptoFocus: true,
+  cryptoPct: 0.7,
+  cryptoBreakouts: false,
+  corePct: 0.25,
+  moonshotPct: 0,
+  newsBuys: false,
+  maxOrderPct: 0.75,
+};
+
+/** Limits for this balance, with crypto as the main strategy. */
+export function focusPolicy(p: Policy, equity: number | null): Policy {
+  const next = { ...p, ...(equity != null && equity <= 200 ? SMALL_ACCOUNT_LIMITS : {}), ...CRYPTO_FOCUS };
+  return { ...next, maxOrderNotional: orderCap(next, equity) };
+}
 
 /** The order cap for this much equity. It never falls below $3, which Robinhood's minimum needs. */
 export function orderCap(p: Policy, equity: number | null): number {

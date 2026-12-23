@@ -24,11 +24,12 @@ import { getChain, daysToExpiry } from "../market/cboe";
 import { getDaily, getQuote, sessionOpen } from "../market/yahoo";
 import { atr as atrOf } from "../quant/indicators";
 import { breakoutExit, exitReason } from "../quant/exits";
+import { TREND_COIN, trendBuys, trendOf, trendSells, trendWords } from "../quant/trend";
 import { fitQuantity, largestOrder, MIN_FRACTIONAL_ORDER_USD } from "../quant/fit";
 import { blocks, checkNews } from "./newsGuard";
 import { insidersFirst } from "./insiders";
 import { inBuyWindow, regime } from "./marketState";
-import { engineStatus, onEngine, runEvents, syncEngine } from "../events";
+import { CRYPTO_FEE, engineStatus, onEngine, runEvents, syncEngine } from "../events";
 import { robinhood } from "../broker/robinhood";
 import { CORE_SYMBOL, marks } from "./sleeves";
 import { computeSignal, sizePosition } from "../quant/signals";
@@ -64,6 +65,8 @@ let exiting = false;
 let fast = false;
 let busy = false;
 let lastMemo = "";
+let testing = false;
+let cryptoNote = "";
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((f) => f());
 
@@ -86,6 +89,7 @@ export function policySummary(p: Policy): string {
     `options ${p.allowOptions ? `enabled (long only, DTE ≥ ${p.minDte}, OI ≥ ${p.minOpenInterest})` : "disabled"}`,
     `arbitrage, lag, tail, spread and incentive orders on Kalshi are run by the engine, not by you`,
     `event contracts ${p.events ? (p.eventsLive ? "on, live when Autopilot is live" : "on, paper only") : "off"}`,
+    `crypto ${(p.cryptoPct * 100).toFixed(0)}% in Bitcoin above its 100-day average is run by the desk, not by you`,
     `growth core ${(p.corePct * 100).toFixed(0)}% in SPY and moonshots up to ${(p.moonshotPct * 100).toFixed(0)}% are run by the desk, not by you`,
     `short selling ${p.allowShort ? "allowed" : "disabled"}`,
   ].join("\n");
@@ -204,7 +208,7 @@ let entering = false;
 async function buyBreakout(sig: { coin: string; price: number; z: number; atr5: number }) {
   const policy = store.policy();
   const symbol = `${sig.coin}-USD`;
-  if (!timer || entering || store.killSwitch() || !(policy.cryptoPct > 0) || justSent("buy", symbol)) return;
+  if (!timer || entering || store.killSwitch() || !(policy.cryptoPct > 0) || !policy.cryptoBreakouts || justSent("buy", symbol)) return;
   entering = true;
   try {
     const acct = await readAccount();
@@ -238,9 +242,14 @@ async function sellWhatIsDue(policy: Policy) {
   const scope = store.accountScope(store.settings());
   marks.keep(scope, acct.positions.map((p) => p.symbol));
   for (const pos of acct.positions.filter((p) => p.instrument !== "option" && p.quantity > 0)) {
+    if (testing && pos.symbol === TREND_COIN) continue; // the test sells its own coins
     try {
       const sleeve = marks.sleeve(scope, pos.symbol, policy);
       if (sleeve === "core" || justSent("sell", pos.symbol)) continue;
+      if (sleeve === "trend") {
+        await sellTrend(pos);
+        continue;
+      }
       const [d, q] = await Promise.all([getDaily(pos.symbol, "1y"), getQuote(pos.symbol)]);
       if (pos.instrument === "equity" && !sessionOpen(q)) continue; // checked again when the market opens
       if (sleeve === "breakout" && marks.get(scope, pos.symbol)?.atr5) {
@@ -273,7 +282,7 @@ async function sellWhatIsDue(policy: Policy) {
         origin: "exit-rule",
         instrument: pos.instrument === "crypto" ? "crypto" : "equity",
         side: "sell",
-        quantity: pos.quantity,
+        quantity: units(pos),
         orderType: "market",
         limitPrice: null,
         estPrice: q.price,
@@ -305,14 +314,73 @@ async function corePass(acct: AccountView, policy: Policy) {
   await buyShares("core", CORE_SYMBOL, Math.min(gap, policy.maxOrderNotional * 0.99, cash == null ? Infinity : cash * 0.95), `Growth core: hold ${(policy.corePct * 100).toFixed(0)}% of the account in SPY.`);
 }
 
-const COINS = ["BTC-USD", "ETH-USD", "SOL-USD", "XRP-USD"];
-/** Crypto trades day and night: one coin at a time, the strongest that the model rates LONG. */
+/** Bitcoin while its trend is up, cash while it is not. It always says which, and why. */
 async function cryptoPass(acct: AccountView, policy: Policy) {
-  if (!(policy.cryptoPct > 0) || !acct.equity || acct.positions.some((p) => p.instrument === "crypto")) return;
-  const scored = await Promise.all(COINS.map(async (sym) => ({ sym, score: await getDaily(sym, "2y").then((d) => computeSignal(sym, d.bars).composite ?? -999, () => -999) })));
-  const best = scored.filter((x) => x.score >= policy.minCompositeScore && !justSent("buy", x.sym)).sort((a, b) => b.score - a.score)[0];
-  if (!best) return;
-  await rulesCycle([best.sym], acct, { ...policy, maxPositionPct: policy.cryptoPct }, "24/7 crypto");
+  if (!(policy.cryptoPct > 0) || !acct.equity || testing) return;
+  const t = trendOf((await getDaily(TREND_COIN, "1y")).bars);
+  if (!t) {
+    say("warn", "Crypto: Bitcoin's daily prices could not be read, so nothing was bought.");
+    return;
+  }
+  const held = acct.positions.some((p) => p.symbol === TREND_COIN);
+  cryptoNote = trendWords(t, held);
+  say("info", `Crypto: ${cryptoNote}`);
+  if (held || !trendBuys(t) || justSent("buy", TREND_COIN)) return;
+  const q = await getQuote(TREND_COIN);
+  const dollars = Math.min(acct.equity * policy.cryptoPct, store.policy().maxOrderNotional, (spendable(acct) ?? 0) * 0.97) * 0.98;
+  if (dollars < MIN_FRACTIONAL_ORDER_USD) {
+    say("warn", `Crypto: only $${Math.max(0, dollars).toFixed(2)} is free, and the smallest order is $${MIN_FRACTIONAL_ORDER_USD}.`);
+    return;
+  }
+  await send({ ...intentBase(TREND_COIN), origin: "trend", instrument: "crypto", side: "buy", quantity: Math.floor((dollars / q.price) * 1e8) / 1e8, orderType: "market", limitPrice: null, estPrice: q.price, thesis: cryptoNote }, null, null);
+}
+
+/** Crypto orders take eight decimals; a holding can carry more. */
+const units = (p: { instrument: string; quantity: number }) => (p.instrument === "crypto" ? Math.floor(p.quantity * 1e8 + 1e-6) / 1e8 : p.quantity);
+
+async function sellTrend(pos: AccountView["positions"][number]) {
+  const t = trendOf((await getDaily(pos.symbol, "1y")).bars);
+  if (!t) throw new Error("daily prices could not be read, so the trend was not checked");
+  if (!trendSells(t)) return;
+  const q = await getQuote(pos.symbol);
+  await send({ ...intentBase(pos.symbol), origin: "exit-rule", instrument: "crypto", side: "sell", quantity: units(pos), orderType: "market", limitPrice: null, estPrice: q.price, thesis: `Trend ended. ${trendWords(t, true)}` }, null, null);
+}
+
+const TEST_USD = 1.5;
+/** Buy and sell $1.50 of Bitcoin with real money, to prove the whole path works. Only a person starts this. */
+export async function testTrade(): Promise<string> {
+  const s = store.settings();
+  if (s.venue !== "robinhood" || robinhood.state !== "connected") throw new Error("Start real trading first.");
+  if (busy || testing) throw new Error("The desk is busy with a check. Try again in a minute.");
+  testing = true;
+  try {
+    const before = await readAccount();
+    if (before.positions.some((p) => p.symbol === TREND_COIN)) return "You already hold Bitcoin in this account, so real orders work.";
+    const order = async (side: "buy" | "sell", quantity: number, estPrice: number) => {
+      const prepared = await prepare({ ...intentBase(TREND_COIN), origin: "test", instrument: "crypto", side, quantity, orderType: "market", limitPrice: null, estPrice, thesis: "Real-money connection test" });
+      const d = prepared.decision;
+      if (d.verdict !== "GO") throw new Error(`The test ${side} was stopped: ${d.rules.filter((x) => x.result === "NO-GO" || x.result === "HOLD").map((x) => `${x.label}, ${x.reason}`).join(" · ")}`);
+      const r = await execute(prepared, { override: false, by: "person" });
+      say(r.ok ? "info" : "warn", `Test ${side}: ${r.message}`);
+      if (!r.ok) throw new Error(`Robinhood did not accept the test ${side}: ${r.message}`);
+      return r.price ?? estPrice;
+    };
+    const q = await getQuote(TREND_COIN);
+    const quantity = Math.floor((TEST_USD / q.price) * 1e8) / 1e8;
+    const bought = await order("buy", quantity, q.price);
+    let have = 0;
+    for (let i = 0; i < 8 && !(have > 0); i++) {
+      await new Promise((f) => setTimeout(f, 2_000));
+      have = (await readAccount().catch(() => null))?.positions.find((p) => p.symbol === TREND_COIN)?.quantity ?? 0;
+    }
+    if (!(have > 0)) throw new Error("The test buy was sent, but the Bitcoin has not shown up yet. The desk sells it at its next check.");
+    const sold = await order("sell", Math.min(have, quantity), bought);
+    const cost = quantity * (bought - sold) + quantity * (bought + sold) * CRYPTO_FEE;
+    return `It works. Robinhood bought and sold $${(quantity * bought).toFixed(2)} of Bitcoin with real money. The test ${cost >= 0 ? "cost" : "made"} about $${Math.abs(cost).toFixed(2)}.`;
+  } finally {
+    testing = false;
+    emit();
+  }
 }
 
 async function eventsPass(acct: AccountView, policy: Policy) {
@@ -345,7 +413,7 @@ function ensureSweep() {
   const s = store.settings();
   const st = sweep.state();
   const stale = !st.lastPassCompletedAt || Date.now() - st.lastPassCompletedAt > 12 * 3600_000;
-  if ((store.policy().moonshotPct > 0 || s.universe === "market") && stale && !st.running) {
+  if ((store.policy().moonshotPct > 0 || (s.universe === "market" && !store.policy().cryptoFocus)) && stale && !st.running) {
     say("info", "Scanning the whole market in the background (10 to 60 minutes).");
     sweep.start(s.secContact, { etfs: s.sweepEtfs }).catch((e) => say("warn", `Market scan: ${(e as Error).message}`));
   }
@@ -550,7 +618,7 @@ async function newsBuyPass(acct: AccountView, policy: Policy) {
 
 /** Between cycles: check for reasons to sell, then for confirmed news. No AI research. */
 async function guardPass(): Promise<void> {
-  if (store.killSwitch() || exiting) return;
+  if (store.killSwitch() || exiting || testing) return;
   if (busy) {
     // Research can take minutes. Selling never waits for it.
     await exitsPass(store.policy()).catch((e) => say("warn", `Exits: ${(e as Error).message}`));
@@ -569,7 +637,7 @@ async function guardPass(): Promise<void> {
 }
 
 export async function runCycle(): Promise<void> {
-  if (busy) return;
+  if (busy || testing) return;
   busy = true;
   emit();
   let s = store.settings();
@@ -591,11 +659,10 @@ export async function runCycle(): Promise<void> {
     }
     const held = new Set(acct.positions.map((p) => p.symbol));
     if (policy.corePct > 0) held.add(CORE_SYMBOL);
-    // Outside buying hours there is nothing to research except crypto, and no reason to spend AI usage.
-    const crypto = s.universe === "watchlist" ? s.watchlist.filter((x) => /-USD$/.test(x) && !held.has(x)) : [];
+    if (policy.cryptoFocus) return; // The crypto plan leaves no money for other stocks, so none are researched.
+    // Outside buying hours there is nothing to research, and no reason to spend AI usage.
     if (policy.buyWindow && !(await getQuote("SPY").then((q) => inBuyWindow(q), () => false))) {
-      say("info", crypto.length ? "Outside stock buying hours: checking crypto only." : "Outside stock buying hours (45 min after the open to 15 min before the close). Exits are still checked.");
-      if (crypto.length) await rulesCycle(crypto, acct, policy);
+      say("info", "Outside stock buying hours (45 min after the open to 15 min before the close). Exits are still checked.");
       return;
     }
     if (s.driver === "noshx" && s.engine !== "local") {
@@ -748,19 +815,6 @@ function wire() {
   onEngine<null>("engine-tick", beat);
   onEngine<string>("engine-log", (text) => say("info", text));
   onEngine<{ coin: string; price: number; z: number; atr5: number }>("breakout", (s) => void buyBreakout(s));
-  onEngine<string>("spot-move", async (coin) => {
-    if (!timer || busy || store.killSwitch()) return;
-    busy = true;
-    try {
-      say("info", `${coin} jumped on the global exchanges; checking crypto now.`);
-      await cryptoPass(await readAccount(), store.policy());
-    } catch (e) {
-      say("warn", `Lead-lag: ${(e as Error).message}`);
-    } finally {
-      busy = false;
-      emit();
-    }
-  });
   for (const e of ["noshtock:kill", "noshtock:policy", "noshtock:settings"]) window.addEventListener(e, () => void syncEngine(timer != null).catch(() => undefined));
 }
 
@@ -769,6 +823,7 @@ export const autopilot = {
   queue: () => queue,
   log: () => log,
   memo: () => lastMemo,
+  cryptoNote: () => cryptoNote,
   busy: () => busy,
   running: () => timer != null,
   onChange(fn: () => void) {

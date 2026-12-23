@@ -28,7 +28,8 @@ export default function Login() {
     setErr("");
     try {
       if (robinhood.state !== "connected") await robinhood.connect();
-      const eligible = await robinhood.accounts().then(
+      // One bad reply must not switch real trading off, so the list is asked for twice.
+      const eligible = await robinhood.accounts().catch(() => robinhood.accounts()).then(
         (r) => rhAccounts(r).filter((a) => a.agentic_allowed).map((a) => a.account_number),
         () => null,
       );

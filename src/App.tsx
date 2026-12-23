@@ -1,7 +1,7 @@
 import Lab from "./pages/Lab";
 import { startRadar } from "./lib/newsRadar";
 import { Component, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { isDesktop } from "./lib/native";
+import { isDesktop, notify } from "./lib/native";
 import { isHostedPreview } from "./lib/preview";
 import { search } from "./lib/market/yahoo";
 import { store } from "./lib/settings";
@@ -17,6 +17,8 @@ import Options from "./pages/Options";
 import Futures from "./pages/Futures";
 import Predictions from "./pages/Predictions";
 import { TelemetryBar } from "./components/DeskTelemetry";
+import { LiveStrip } from "./components/LiveStrip";
+import { adoptCryptoFocus } from "./lib/agent/golive";
 import Crypto from "./pages/Crypto";
 import Transfers from "./pages/Transfers";
 import Analyst from "./pages/Analyst";
@@ -222,7 +224,7 @@ class WorkspaceBoundary extends Component<{ children: ReactNode; screen: string 
 }
 
 export default function App() {
-  const [route, setRoute] = useState<Route>({ page: store.session()?.via === "robinhood" && store.settings().venue==="paper" ? "settings" : "home" });
+  const [route, setRoute] = useState<Route>({ page: store.session()?.via === "robinhood" && store.settings().venue==="paper" ? "analyst" : "home" });
   const [settings, setSettings] = useState(store.settings());
   const [kill, setKill] = useState(store.killSwitch());
   const [session, setSession] = useState(store.session());
@@ -231,7 +233,7 @@ export default function App() {
     const f = () => {
       const next = store.session();
       setSession(next);
-      setRoute({ page: next?.via === "robinhood" ? "settings" : "home" });
+      setRoute({ page: next?.via === "robinhood" ? "analyst" : "home" });
     };
     window.addEventListener("noshtock:session", f);
     return () => window.removeEventListener("noshtock:session", f);
@@ -264,6 +266,21 @@ export default function App() {
       if (active && has && robinhood.state === "disconnected") robinhood.connect().catch(() => undefined);
     });
     return () => { active = false; };
+  }, [session, settings.venue]);
+
+  // The crypto plan applies to setups made by older versions. Paper stays paper.
+  useEffect(() => { if (isDesktop()) adoptCryptoFocus(); }, []);
+
+  // Real trading was left on: keep trying to reconnect, quietly, until a person is needed.
+  useEffect(() => {
+    if (!isDesktop() || !session || settings.venue !== "robinhood") return;
+    const id = setInterval(() => {
+      if (!store.autopilotOn() || robinhood.needsPerson || !["error", "disconnected"].includes(robinhood.state)) return;
+      robinhood.connect({ silent: true }).catch(() => {
+        if (robinhood.needsPerson) notify("NOSHTOCK stopped trading", robinhood.error).catch(() => undefined);
+      });
+    }, 60_000);
+    return () => clearInterval(id);
   }, [session, settings.venue]);
 
   // Autopilot carries on after a restart, but only if the person left it running.
@@ -350,6 +367,7 @@ export default function App() {
       </header>
       <Tape go={setRoute} />
       <TelemetryBar open={() => setRoute({ page: "predictions" })} />
+      {isDesktop() && route.page !== "analyst" && <LiveStrip />}
       <main className="main">
         <div className="page-in" key={route.page + ("symbol" in route ? route.symbol ?? "" : "")}>
           {!isDesktop() && (

@@ -39,6 +39,9 @@ jobs:
         run: cargo test live_ -- --ignored --nocapture
       - name: Unit and MCP bridge tests
         run: npx vitest run
+      - name: Bitcoin trend from real prices
+        continue-on-error: true
+        run: LIVE=1 npx vitest run tests/live.trend.test.ts
       - run: npm run build
       - name: Build the NOSHTOCK Connect bundle for Claude's desktop app
         run: npm run build:connect

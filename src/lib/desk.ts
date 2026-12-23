@@ -16,6 +16,7 @@ import { computeSignal, type Signal } from "./quant/signals";
 import { blocks, checkNews } from "./agent/newsGuard";
 import { cryptoReport, engineHalt, recordFill, streamPrice } from "./events";
 import { atr } from "./quant/indicators";
+import { trendOf } from "./quant/trend";
 import { inBuyWindow } from "./agent/marketState";
 import { marks } from "./agent/sleeves";
 import { nextEarnings, rhSymbol } from "./broker/rhData";
@@ -260,7 +261,13 @@ export async function prepare(intent: OrderIntent): Promise<PreparedOrder> {
     const range = daily ? atr(daily.bars, 14) : null;
     const move = range && quote ? (policy.targetAtr * range) / quote.price : null;
     const breakout = intent.origin === "breakout";
-    cryptoChecks = await cryptoReport(intent.symbol, breakout ? 0.04 : move, breakout, brokerQuote?.price ?? null).then((r) => r.checks, () => null);
+    cryptoChecks = await cryptoReport(intent.symbol, breakout ? 0.04 : move, breakout, brokerQuote?.price ?? null).then((r) => {
+      if (intent.origin !== "trend" && intent.origin !== "test") return r.checks;
+      // The trend rule was tested without the short-term filters, which would block it on most days.
+      // Spread, breaking news, a lagging price and a volatility shock still stop it.
+      const kept = r.checks.filter((c) => ["cSpread", "cNews", "cLead"].includes(c.id));
+      return intent.origin === "trend" ? [...kept, { id: "cShock", label: "Market state", value: r.regime ?? "unfilled", limit: "no shock", ok: r.regime !== "SHOCK", reason: "A volatility shock delays a buy until it passes." }] : kept;
+    }, () => null);
   }
   let earnings: string | null = null;
   if (policy.earningsBlackoutDays > 0 && intent.side === "buy" && intent.instrument !== "crypto" && intent.origin !== "core" && robinhood.state === "connected") {
@@ -297,6 +304,7 @@ export async function prepare(intent: OrderIntent): Promise<PreparedOrder> {
     feedHalt: await engineHalt(),
     earnings,
     inWindow: quote && quote.regularOpen != null ? inBuyWindow(quote) : null,
+    trend: intent.origin === "trend" && daily ? trendOf(daily.bars) : null,
     openMoonshots: marks.moonshots(scope).filter((x) => x !== intent.symbol.toUpperCase()).length,
   };
   if (quote && intent.instrument !== "option" && intent.orderType === "market") intent.estPrice = quote.price;
@@ -442,7 +450,7 @@ const placed = !["rejected","failed","canceled","cancelled","expired"].includes(
     result,
   });
   if (result.ok) {
-    if (i.side === "buy" && i.instrument !== "option") marks.bought(scope, i.symbol, i.origin === "core" || i.origin === "moonshot" || i.origin === "breakout" ? i.origin : "active", result.price ?? i.estPrice);
+    if (i.side === "buy" && i.instrument !== "option") marks.bought(scope, i.symbol, i.origin === "core" || i.origin === "moonshot" || i.origin === "breakout" || i.origin === "trend" ? i.origin : "active", result.price ?? i.estPrice);
     const day = store.day(scope);
     day.trades += 1;
     store.saveDay(scope, day);

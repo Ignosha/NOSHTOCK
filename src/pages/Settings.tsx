@@ -20,7 +20,9 @@ const POLICY_FIELDS: { group: string; fields: Field[] }[] = [
     fields: [
       { k: "corePct", label: "Growth core: hold in SPY", kind: "pct", help: "Bought and held through falls. The desk never sells it." },
       { k: "moonshotPct", label: "Moonshot: most in one high-risk stock", kind: "pct", help: "0 turns moonshots off. Expect to lose most of this money most of the time." },
-      { k: "cryptoPct", label: "Crypto around the clock: most of the account", kind: "pct", help: "One coin at a time. Robinhood charges about 0.95% each way." },
+      { k: "cryptoPct", label: "Bitcoin: most of the account", kind: "pct", help: "Held only above its 100-day average. Robinhood charges about 0.95% each way." },
+      { k: "cryptoFocus", label: "Crypto first: no stock research, moonshots or news buys", kind: "bool" },
+      { k: "cryptoBreakouts", label: "Buy five-minute crypto jumps", kind: "bool", help: "Off for a reason: over 12 months of real prices these lost about 1.9% per trade, nearly all of it fees." },
       { k: "maxOrderPct", label: "Order cap as a share of the account (0 = fixed)", kind: "pct" },
       { k: "edges", label: "Arbitrage, lag, tail, spread and incentive orders", kind: "bool" },
       { k: "futures", label: "Trade futures automatically (BTC, ETH, SOL, XRP)", kind: "bool" },
@@ -221,7 +223,7 @@ function LiveBalance({s,save}: {s:S;save:(x:Partial<S>)=>void}) {
         const q=scan.data?.[symbol];
         return <span className="num" key={symbol}>{symbol} {q && !(q instanceof Error) ? fmt.usd(q.price) : "—"}</span>;
       })}</div>}
-      <span className="faint">This only picks the account. For automatic trading, open Autopilot and press “Go live with real money”.</span>
+      <span className="faint">This only picks the account. For automatic trading, open Autopilot and press “Start real trading”.</span>
     </> : "Reading Robinhood balances…"}
   </div>;
 }
