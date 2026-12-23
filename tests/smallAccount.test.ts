@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { evaluateRules, type GateContext, type OrderIntent } from "../src/lib/gate/gate";
 import { DEFAULT_POLICY, SMALL_ACCOUNT_LIMITS } from "../src/lib/gate/policy";
-import { readiness, type ReadinessFacts } from "../src/lib/agent/readiness";
+import { mode, onlyAccount, readiness, type ReadinessFacts } from "../src/lib/agent/readiness";
 import { fitQuantity } from "../src/lib/quant/fit";
 import { sizePosition } from "../src/lib/quant/signals";
 import { DEFAULT_SETTINGS } from "../src/lib/settings";
@@ -57,5 +57,22 @@ describe("will it trade?", () => {
     expect(failing(facts({ account: { equity: 10, buyingPower: 0 } }))).toEqual(["Buying power", "Order size"]);
     expect(failing(facts({ account: null }))).toEqual(["Buying power"]);
     expect(failing(facts({ settings: { ...DEFAULT_SETTINGS }, schedulerOn: false }))).toEqual(["Agentic account", "Venue", "Autonomy", "Scheduler"]);
+  });
+});
+
+describe("what is really happening", () => {
+  const at = (venue: string, autonomy: string, running = true, connected = true) => mode({ running, connected, settings: { venue, autonomy, rhAccount: "1" } as any }).mode;
+  it("never calls paper or watch-only mode live", () => {
+    expect(at("robinhood", "autopilot")).toBe("live");
+    expect(at("paper", "autopilot")).toBe("paper");
+    expect(at("robinhood", "observe")).toBe("off");
+    expect(at("robinhood", "autopilot", false)).toBe("off");
+    expect(at("robinhood", "autopilot", true, false)).toBe("off");
+  });
+  it("chooses an account only when there is exactly one it may trade", () => {
+    const a = (account_number: string, agentic_allowed: boolean) => ({ account_number, agentic_allowed });
+    expect(onlyAccount([a("1", false), a("2", true), a("3", false)])?.account_number).toBe("2");
+    expect(onlyAccount([a("1", true), a("2", true)])).toBeNull();
+    expect(onlyAccount([a("1", false)])).toBeNull();
   });
 });

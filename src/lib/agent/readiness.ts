@@ -35,7 +35,7 @@ export function readiness(f: ReadinessFacts): Check[] {
   add("Robinhood MCP", f.broker.state === "connected", "Connected.", `${f.broker.state}. Settings → Robinhood → Connect.`);
   if (f.broker.state === "connected") add("Order permission", f.broker.canPlaceEquity, "Robinhood offers the stock order tool.", "Robinhood did not offer a stock order tool to this connection.");
   add("Agentic account", !!s.rhAccount, `••••${s.rhAccount.slice(-4)} selected.`, "None selected. Settings → Robinhood → Select account.");
-  add("Venue", live, "Live, real money.", "Paper: orders are simulated. Settings → Robinhood → Switch to Live.");
+  add("Venue", live, "Live, real money.", "Paper: orders are simulated. Press “Go live with real money” above.");
   if (live) {
     const a = f.account;
     const bp = a?.buyingPower ?? null;
@@ -51,4 +51,21 @@ export function readiness(f: ReadinessFacts): Check[] {
   add("Autonomy", s.autonomy === "autopilot", "Autopilot: GO orders are sent without asking.", s.autonomy === "observe" ? "Observe: decisions are recorded, nothing is sent." : "Propose: orders wait in the queue for your approval.");
   add("Scheduler", f.schedulerOn, `Every ${s.cycleMinutes} min while this app stays open.`, "Off. It turns off whenever the app closes.");
   return out;
+}
+
+export type Mode = "live" | "paper" | "off";
+/** What is really happening, and the one thing that would put real money to work. */
+export function mode(f: { running: boolean; settings: Pick<Settings, "venue" | "autonomy" | "rhAccount">; connected: boolean }): { mode: Mode; say: string } {
+  const { venue, autonomy } = f.settings;
+  if (!f.running || autonomy !== "autopilot")
+    return { mode: "off", say: venue === "robinhood" ? "Real money is selected, but nothing is trading yet." : "Nothing is trading yet." };
+  if (venue !== "robinhood") return { mode: "paper", say: "Running on PAPER. No real money is being traded." };
+  if (!f.connected) return { mode: "off", say: "Real money is on, but Robinhood is disconnected, so no order can be sent." };
+  return { mode: "live", say: "Trading on Robinhood with real money." };
+}
+
+/** The account to trade when the person has not chosen: only if there is exactly one. */
+export function onlyAccount<T extends { agentic_allowed: boolean; account_number: string }>(list: T[]): T | null {
+  const ok = list.filter((a) => a.agentic_allowed && a.account_number);
+  return ok.length === 1 ? ok[0] : null;
 }

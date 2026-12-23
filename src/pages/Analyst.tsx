@@ -4,10 +4,10 @@ import { useEffect, useCallback, useState } from "react";
 import type { Nav } from "../App";
 import { RuleTable, Seg, Stamp, fmt, useAsync, useTick } from "../components/ui";
 import { autopilot, policySummary, runCycle } from "../lib/agent/autopilot";
-import { readiness } from "../lib/agent/readiness";
 import { tradableProducts } from "../lib/broker/products";
-import { rhPortfolio, robinhood } from "../lib/broker/robinhood";
+import { rhAccounts, rhPortfolio, robinhood } from "../lib/broker/robinhood";
 import { isDesktop, secrets } from "../lib/native";
+import { mode, onlyAccount, readiness } from "../lib/agent/readiness";
 import { openAtLogin } from "../lib/events";
 import { freeModels, isOpenCode } from "../lib/agent/local";
 import { SMALL_ACCOUNT_LIMITS } from "../lib/gate/policy";
@@ -64,8 +64,20 @@ function AtLogin() {
 function RunEverything({ s, save }: { s: ReturnType<typeof store.settings>; save: (p: Partial<ReturnType<typeof store.settings>>) => void }) {
   const [step, setStep] = useState<"idle" | "confirm" | "starting">("idle");
   const [err, setErr] = useState("");
-  const on = autopilot.running() && s.autonomy === "autopilot";
-  const live = robinhood.state === "connected" && !!s.rhAccount;
+  useTick(useCallback((f: () => void) => robinhood.onChange(f) as () => void, []));
+  const connected = robinhood.state === "connected";
+  const signingIn = robinhood.state === "connecting" || robinhood.state === "awaiting-browser";
+  const live = connected && !!s.rhAccount;
+  const now = mode({ running: autopilot.running(), settings: s, connected });
+  // The one account Robinhood lets agents trade is chosen here, so nobody has to find it in Settings.
+  useEffect(() => {
+    if (!connected || s.rhAccount) return;
+    robinhood.accounts().then((x) => {
+      const a = onlyAccount(rhAccounts(x));
+      if (a && !store.settings().rhAccount) save({ rhAccount: a.account_number, rhRhsAccount: a.rhs_account_number });
+      else if (!a) setErr("Robinhood shows no single account that agents may trade. Choose one in Settings, Robinhood.");
+    }, (e) => setErr((e as Error).message));
+  }, [connected, s.rhAccount]);
   const [hasKey, setHasKey] = useState(false);
   const [contracts, setContracts] = useState(store.policy().eventsLive);
   const [futures, setFutures] = useState(store.policy().futuresLive);
@@ -95,11 +107,18 @@ function RunEverything({ s, save }: { s: ReturnType<typeof store.settings>; save
   }
   return (
     <section className="panel stack">
-      <h3>{on ? "Running by itself" : "Run everything automatically"}</h3>
-      <p className="muted" style={{ margin: 0 }}>{on ? `Trading on ${s.venue === "robinhood" ? "Robinhood with real money" : "paper"}. It starts again by itself when you reopen the app.` : "Sets safe limits for your balance, picks a working AI, starts Autopilot, and resumes whenever the app opens."}</p>
+      <h3>{now.mode === "live" ? "Running by itself" : now.mode === "paper" ? "You are on paper money" : "Run everything automatically"}</h3>
+      <p className={now.mode === "live" ? "v-GO" : "v-HOLD"} style={{ margin: 0 }} role="status">{now.say}</p>
+      <p className="muted" style={{ margin: 0 }}>{now.mode === "live" ? "Stocks are bought from 10:15 AM to 3:45 PM Eastern on trading days. Crypto is checked at any hour. It starts again by itself when you reopen the app." : "One press sets safe limits for your balance, picks a working AI, starts Autopilot, and resumes whenever the app opens."}</p>
       {err && <div className="note">{err}</div>}
-      {on ? <div className="row"><button className="btn danger" onClick={() => { autopilot.stop(); save({ autonomy: "observe" }); }}>Stop everything</button></div>
-        : step === "idle" ? <div className="row"><button className="btn primary" onClick={() => setStep("confirm")}>Run everything automatically</button></div>
+      {!connected && <div className="row">
+        <button className="btn primary" disabled={!isDesktop() || signingIn} onClick={() => { setErr(""); robinhood.connect().catch((e) => setErr((e as Error).message)); }}>{robinhood.state === "awaiting-browser" ? "Finish sign-in in your browser…" : signingIn ? "Connecting…" : "Connect Robinhood for real money"}</button>
+      </div>}
+      {now.mode === "live" && step === "idle" ? <div className="row"><button className="btn danger" onClick={() => { autopilot.stop(); save({ autonomy: "observe" }); }}>Stop everything</button></div>
+        : step === "idle" ? <div className="row">
+            {(live || now.mode !== "paper") && <button className={live ? "btn danger" : "btn"} onClick={() => setStep("confirm")}>{live ? "Go live with real money…" : "Run on paper"}</button>}
+            {now.mode === "paper" && <button className="btn ghost" onClick={() => { autopilot.stop(); save({ autonomy: "observe" }); }}>Stop paper trading</button>}
+          </div>
         : <div className="note stack">
             <div>{live ? <>This trades <b>real money</b> in Robinhood ••••{s.rhAccount.slice(-4)} without asking you first. You could lose all of it. Balances of $200 or less get the small-account limits, including one high-risk moonshot, and crypto trades and breakouts at any hour.</> : "Robinhood is not connected, so this runs on paper money."}</div>
             {live && (hasKey ? <>

@@ -214,14 +214,14 @@ function LiveBalance({s,save}: {s:S;save:(x:Partial<S>)=>void}) {
       <button className="btn sm" onClick={balance.reload}>Refresh balance</button></div>
     {balance.error ? <Unfilled why={balance.error}/> : p ? <>
       <div className="row num">Cash {fmt.usd(p.cash)} · Buying power {fmt.usd(p.buyingPower)} · Pending {fmt.usd(p.pendingDeposits)}</div>
-      {s.venue==="paper" ? <button className="btn primary" onClick={()=>save({venue:"robinhood",autonomy:"observe"})}>Switch to Live · real money</button> :
+      {s.venue==="paper" ? <button className="btn primary" onClick={()=>save({venue:"robinhood",autonomy:"observe"})}>Use this account for my own trades</button> :
         <button className="btn" onClick={()=>save({venue:"paper",autonomy:"observe"})}>Switch to Paper</button>}
       <span className="faint">{ready ? "Monitoring watchlist and crypto · Yahoo Finance · quotes may be delayed" : "Waiting for buying power · Account → Transfers"}</span>
       {ready && scan.data && <div className="row" style={{flexWrap:"wrap"}}>{symbols.map(symbol=>{
         const q=scan.data?.[symbol];
         return <span className="num" key={symbol}>{symbol} {q && !(q instanceof Error) ? fmt.usd(q.price) : "—"}</span>;
       })}</div>}
-      <span className="faint">Switching accounts starts in Observe. No order is sent by this monitor.</span>
+      <span className="faint">This only picks the account. For automatic trading, open Autopilot and press “Go live with real money”.</span>
     </> : "Reading Robinhood balances…"}
   </div>;
 }
