@@ -15,7 +15,10 @@ import { getDaily, getQuote, news, search } from "../market/yahoo";
 import { nativeLedger } from "../native";
 import { computeSignal } from "../quant/signals";
 import { cryptoReport, engineStatus, institutions, polymarketOdds, eventMarkets, eventsState, macroData, proposeEvent } from "../events";
-import { cikFor } from "../market/sec";
+import { cikFor, offerings } from "../market/sec";
+import { insiderBuyers } from "../agent/insiders";
+import { regime } from "../agent/marketState";
+import { DebateFields, objections } from "./debate";
 import { store } from "../settings";
 import { addLesson, loadMemory, memoryBrief, scorecard } from "./memory";
 
@@ -123,6 +126,24 @@ export const DESK_TOOLS: DeskTool[] = [
     run: async ({ coin }) => cryptoReport(coin, null),
   },
   {
+    name: "get_market_regime",
+    description: "Is the stock market healthy? SPY against its 50-day average, VIX, junk-bond spreads and the Treasury yield curve, from free official data. Check before any stock BUY.",
+    schema: z.object({}),
+    run: async () => ({ ...(await regime()), readings: await macroData() }),
+  },
+  {
+    name: "get_filing_risks",
+    description: "Red team helper for one US stock: SEC filings to sell new securities in the last 90 days (S-3, 424B5 and similar), and how many insiders bought with their own money in the last 30 days.",
+    schema: z.object({ symbol: sym }),
+    run: async ({ symbol }) => {
+      const contact = store.settings().secContact;
+      if (!contact) return { unfilled: "The person has not set an SEC contact email in Settings." };
+      const [sales, insiders] = await Promise.allSettled([offerings(symbol, contact), insiderBuyers(symbol, contact)]);
+      const read = <T,>(r: PromiseSettledResult<T>) => (r.status === "fulfilled" ? r.value : { unfilled: (r.reason as Error).message });
+      return { offerings90d: read(sales), insiderBuyers30d: read(insiders) };
+    },
+  },
+  {
     name: "get_event_markets",
     description: "Open Kalshi contracts in one series with live bid and ask, for example KXHIGHMIA (Miami daily high), KXFED or KXCPI. Also returns the latest official CPI, fed funds and unemployment.",
     schema: z.object({ series: z.string().min(2).max(40) }),
@@ -209,9 +230,21 @@ export const DESK_TOOLS: DeskTool[] = [
   {
     name: "propose_trade",
     description:
-      "Propose an order. The desk sizes it from volatility and policy, the deterministic gate returns GO / HOLD / NO-GO, and the person's autonomy setting decides: observe (record only), propose (queued for the person's approval) or autopilot (GO orders are sent). You cannot bypass the gate. SELL closes an existing position. Returns the verdict and any rules that did not pass.",
-    schema: proposal.extend({ quantity: z.number().positive().optional().describe("Optional smaller size than the desk's sizing; never larger") }),
-    run: async ({ quantity, ...pr }) => submitProposal(pr, quantity),
+      "Propose an order. The desk sizes it from volatility and policy, the deterministic gate returns GO / HOLD / NO-GO, and the person's autonomy setting decides: observe (record only), propose (queued for the person's approval) or autopilot (GO orders are sent). You cannot bypass the gate. A BUY must carry both sides of the argument: the desk sends it back if red_team_check is empty or generic, if a risk is unresolved, or if the odds after the red team leave no edge. SELL closes an existing position. Returns the verdict and any rules that did not pass.",
+    schema: proposal.extend({ ...DebateFields, quantity: z.number().positive().optional().describe("Optional smaller size than the desk's sizing; never larger") }),
+    run: async ({ quantity, bull_thesis, invalidation_price, red_team_check, unresolved_risks, win_probability, reward_to_risk, ...pr }) => {
+      const debate = { bull_thesis, invalidation_price, red_team_check, unresolved_risks, win_probability, reward_to_risk };
+      if (pr.action === "BUY") {
+        const contact = store.settings().secContact;
+        const [q, sales] = await Promise.all([getQuote(pr.symbol), contact && pr.instrument === "equity" ? offerings(pr.symbol, contact).catch(() => []) : []]);
+        const wrong = objections(debate, pr.action, q.price, sales);
+        if (wrong.length) {
+          await nativeLedger.append({ kind: "noshx-sent-back", symbol: pr.symbol, debate, wrong });
+          return { verdict: "SENT BACK", status: "nothing was sent to the gate", fix: wrong };
+        }
+      }
+      return submitProposal({ ...pr, debate } as typeof pr, quantity);
+    },
   },
 ];
 
@@ -222,6 +255,11 @@ export function mcpTools() {
 
 const MAX_RESULT = 60_000;
 
+/** Small replies stretch a Claude plan further: no layout spaces, and six significant digits are plenty. */
+export function compact(x: unknown): string {
+  return JSON.stringify(x, (_k, v) => (typeof v === "number" && !Number.isInteger(v) ? Number(v.toPrecision(6)) : v)) ?? "null";
+}
+
 /** Run one tool and shape the reply as an MCP CallToolResult. */
 export async function runTool(name: string, args: unknown): Promise<{ content: { type: "text"; text: string }[]; isError?: boolean }> {
   const t = DESK_TOOLS.find((x) => x.name === name);
@@ -230,7 +268,7 @@ export async function runTool(name: string, args: unknown): Promise<{ content: {
   if (!parsed.success) return { content: [{ type: "text", text: `Invalid arguments: ${parsed.error.issues.map((i) => `${i.path.join(".")} ${i.message}`).join("; ")}` }], isError: true };
   try {
     const out = await t.run(parsed.data);
-    let text = JSON.stringify(out, null, 1);
+    let text = compact(out);
     if (text.length > MAX_RESULT) text = text.slice(0, MAX_RESULT) + "\n…(truncated)";
     return { content: [{ type: "text", text }] };
   } catch (e) {

@@ -116,3 +116,26 @@ export async function issuerReading(ticker: string, contact: string): Promise<Is
     source: SOURCE,
   };
 }
+
+export interface Filing {
+  form: string;
+  filed: string;
+}
+
+/** Forms a company files to sell new stock or bonds. S-3ASR is left out: large companies keep one open as routine. */
+const SELLING = /^(S-1|S-3|F-1|F-3|424B[1345])(\/A)?$/;
+export function sellingForms(recent: { form: string[]; filingDate: string[] }, since: string): Filing[] {
+  return recent.form.map((form, i) => ({ form, filed: recent.filingDate[i] ?? "" })).filter((f) => SELLING.test(f.form) && f.filed >= since);
+}
+
+const offeringCache = new Map<string, { at: number; list: Filing[] }>();
+/** Filings to sell securities in the last 90 days. */
+export async function offerings(ticker: string, contact: string): Promise<Filing[]> {
+  const hit = offeringCache.get(ticker);
+  if (hit && Date.now() - hit.at < 6 * 3600_000) return hit.list;
+  const { cik } = await cikFor(ticker, contact);
+  const r = await getJson<{ filings: { recent: { form: string[]; filingDate: string[] } } }>(SOURCE, `https://data.sec.gov/submissions/CIK${cik}.json`, headers(contact));
+  const list = sellingForms(r.filings.recent, new Date(Date.now() - 90 * 86_400_000).toISOString().slice(0, 10));
+  offeringCache.set(ticker, { at: Date.now(), list });
+  return list;
+}

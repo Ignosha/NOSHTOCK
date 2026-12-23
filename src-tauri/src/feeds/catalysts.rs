@@ -84,6 +84,12 @@ pub struct Macro {
     pub cpi_yoy: Option<(String, f64)>,
     pub fed_funds: Option<(String, f64)>,
     pub unemployment: Option<(String, f64)>,
+    pub vix: Option<(String, f64)>,
+    /// 10-year minus 2-year Treasury yield, in points.
+    pub yield_curve: Option<(String, f64)>,
+    /// Extra yield on junk bonds, in points, now and about three months ago.
+    pub credit_spread: Option<(String, f64)>,
+    pub credit_spread_before: Option<(String, f64)>,
 }
 
 pub async fn macro_data(db_path: &Path) -> Macro {
@@ -98,7 +104,16 @@ pub async fn macro_data(db_path: &Path) -> Macro {
         let old = cpi.iter().find(|x| x.0 == then)?.1;
         Some((d.clone(), v / old - 1.0))
     });
-    Macro { cpi_yoy: yoy, fed_funds: read("FEDFUNDS").await.pop(), unemployment: read("UNRATE").await.pop() }
+    let credit = read("BAMLH0A0HYM2").await;
+    Macro {
+        cpi_yoy: yoy,
+        fed_funds: read("FEDFUNDS").await.pop(),
+        unemployment: read("UNRATE").await.pop(),
+        vix: read("VIXCLS").await.pop(),
+        yield_curve: read("T10Y2Y").await.pop(),
+        credit_spread_before: credit.len().checked_sub(64).map(|i| credit[i].clone()),
+        credit_spread: credit.last().cloned(),
+    }
 }
 
 #[cfg(test)]

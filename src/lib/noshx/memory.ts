@@ -15,6 +15,7 @@
 import { getDaily } from "../market/yahoo";
 import { nativeLedger, type LedgerRecord } from "../native";
 import type { Bar } from "../market/types";
+import { mistakesOf, warnings, type Mistake } from "./mistakes";
 
 export interface CallOutcome {
   at: number;
@@ -43,6 +44,8 @@ export interface TradeOutcome {
   closed: boolean;
   ret: number | null;
   pnl: number | null;
+  closedAt?: number | null;
+  mistakes?: Mistake[];
 }
 
 export interface Lesson {
@@ -179,6 +182,7 @@ export async function loadMemory(force = false): Promise<Memory> {
         if (left <= 0 || t.closed) continue;
         t.exit = f.price;
         t.closed = true;
+        t.closedAt = f.at;
         left -= t.quantity;
       }
       open.set(key, (open.get(key) ?? []).filter((t) => !t.closed));
@@ -201,6 +205,10 @@ export async function loadMemory(force = false): Promise<Memory> {
       t.pnl = (t.exit - t.entry) * t.quantity;
     }
   }
+  // Why recent losers lost, read from prices rather than from anyone's account of it.
+  await Promise.all(trades.filter((t) => t.closed && (t.ret ?? 0) < 0).slice(-30).map(async (t) => {
+    t.mistakes = mistakesOf(t, await barsFor(t.symbol).catch(() => []));
+  }));
 
   cached = { calls, trades, lessons, readAt: Date.now(), unfilled: [...new Set(unfilled)] };
   return cached;
@@ -266,6 +274,8 @@ export function memoryBrief(m: Memory): string {
   if (misses.length) lines.push(`- Recent misses: ${misses.map((c) => `${c.symbol} ${c.action}@${c.conviction} (${p(c.excess)} vs SPY)`).join("; ")}.`);
   const wins = m.calls.filter((c) => c.right === true).slice(-5);
   if (wins.length) lines.push(`- Recent hits: ${wins.map((c) => `${c.symbol} ${c.action}@${c.conviction} (${p(c.excess)} vs SPY)`).join("; ")}.`);
+  const repeated = warnings(m.trades.filter((t) => t.closed).slice(-30).map((t) => ({ mistakes: t.mistakes ?? [] })));
+  if (repeated.length) lines.push(`Repeated mistakes. Do not propose another entry like these: ${repeated.join(" ")}`);
   if (m.lessons.length) {
     lines.push("Your lessons so far (newest last):");
     for (const l of m.lessons.slice(-15)) lines.push(`- [${new Date(l.at).toISOString().slice(0, 10)}] ${l.text}`);

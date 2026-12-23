@@ -14,7 +14,7 @@ export interface Bet {
 export interface EventState { bets: Bet[]; brier: number | null; trust: number; resolved: number; paper_cash: number; live_pnl: number }
 export interface EventReport { log: string[]; changed: Bet[] }
 export interface EventMarket { ticker: string; event: string; title: string; yes_bid: number | null; yes_ask: number | null; status: string }
-export interface Macro { cpi_yoy: [string, number] | null; fed_funds: [string, number] | null; unemployment: [string, number] | null }
+export interface Macro { cpi_yoy: [string, number] | null; fed_funds: [string, number] | null; unemployment: [string, number] | null; vix: [string, number] | null; yield_curve: [string, number] | null; credit_spread: [string, number] | null; credit_spread_before: [string, number] | null }
 
 /** What Robinhood charged on this account's crypto preview. */
 export const CRYPTO_FEE = 0.0095;
