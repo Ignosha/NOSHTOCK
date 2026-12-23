@@ -30,7 +30,7 @@ export interface Trend {
 export function trendOf(bars: Bar[], now = Date.now()): Trend | null {
   const done = bars.filter((b) => b.t + DAY <= now && b.c > 0);
   const last = done.at(-1);
-  if (!last || done.length < TREND_DAYS || now - last.t > 3 * DAY) return null;
+  if (!last || done.length < TREND_DAYS || now - last.t > 2.5 * DAY) return null;
   const average = done.slice(-TREND_DAYS).reduce((a, b) => a + b.c, 0) / TREND_DAYS;
   return { close: last.c, average, gap: last.c / average - 1, buyAbove: average * (1 + TREND_BAND), sellBelow: average * (1 - TREND_BAND), at: last.t };
 }

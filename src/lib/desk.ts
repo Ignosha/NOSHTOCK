@@ -16,7 +16,7 @@ import { computeSignal, type Signal } from "./quant/signals";
 import { blocks, checkNews } from "./agent/newsGuard";
 import { cryptoReport, engineHalt, recordFill, streamPrice } from "./events";
 import { atr } from "./quant/indicators";
-import { trendOf } from "./quant/trend";
+import { readTrend } from "./market/trendFeed";
 import { inBuyWindow } from "./agent/marketState";
 import { marks } from "./agent/sleeves";
 import { nextEarnings, rhSymbol } from "./broker/rhData";
@@ -269,6 +269,7 @@ export async function prepare(intent: OrderIntent): Promise<PreparedOrder> {
       return intent.origin === "trend" ? [...kept, { id: "cShock", label: "Market state", value: r.regime ?? "unfilled", limit: "no shock", ok: r.regime !== "SHOCK", reason: "A volatility shock delays a buy until it passes." }] : kept;
     }, () => null);
   }
+  const trend = intent.origin === "trend" ? await readTrend().catch(() => null) : null;
   let earnings: string | null = null;
   if (policy.earningsBlackoutDays > 0 && intent.side === "buy" && intent.instrument !== "crypto" && intent.origin !== "core" && robinhood.state === "connected") {
     // Funds have no report, and an unread date is recorded as unknown rather than guessed.
@@ -304,7 +305,7 @@ export async function prepare(intent: OrderIntent): Promise<PreparedOrder> {
     feedHalt: await engineHalt(),
     earnings,
     inWindow: quote && quote.regularOpen != null ? inBuyWindow(quote) : null,
-    trend: intent.origin === "trend" && daily ? trendOf(daily.bars) : null,
+    trend,
     openMoonshots: marks.moonshots(scope).filter((x) => x !== intent.symbol.toUpperCase()).length,
   };
   if (quote && intent.instrument !== "option" && intent.orderType === "market") intent.estPrice = quote.price;

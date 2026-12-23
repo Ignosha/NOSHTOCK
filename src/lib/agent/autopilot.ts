@@ -24,7 +24,8 @@ import { getChain, daysToExpiry } from "../market/cboe";
 import { getDaily, getQuote, sessionOpen } from "../market/yahoo";
 import { atr as atrOf } from "../quant/indicators";
 import { breakoutExit, exitReason } from "../quant/exits";
-import { TREND_COIN, trendBuys, trendOf, trendSells, trendWords } from "../quant/trend";
+import { readTrend } from "../market/trendFeed";
+import { TREND_COIN, trendBuys, trendSells, trendWords } from "../quant/trend";
 import { fitQuantity, largestOrder, MIN_FRACTIONAL_ORDER_USD } from "../quant/fit";
 import { blocks, checkNews } from "./newsGuard";
 import { insidersFirst } from "./insiders";
@@ -317,7 +318,7 @@ async function corePass(acct: AccountView, policy: Policy) {
 /** Bitcoin while its trend is up, cash while it is not. It always says which, and why. */
 async function cryptoPass(acct: AccountView, policy: Policy) {
   if (!(policy.cryptoPct > 0) || !acct.equity || testing) return;
-  const t = trendOf((await getDaily(TREND_COIN, "1y")).bars);
+  const t = await readTrend();
   if (!t) {
     say("warn", "Crypto: Bitcoin's daily prices could not be read, so nothing was bought.");
     return;
@@ -339,7 +340,7 @@ async function cryptoPass(acct: AccountView, policy: Policy) {
 const units = (p: { instrument: string; quantity: number }) => (p.instrument === "crypto" ? Math.floor(p.quantity * 1e8 + 1e-6) / 1e8 : p.quantity);
 
 async function sellTrend(pos: AccountView["positions"][number]) {
-  const t = trendOf((await getDaily(pos.symbol, "1y")).bars);
+  const t = await readTrend();
   if (!t) throw new Error("daily prices could not be read, so the trend was not checked");
   if (!trendSells(t)) return;
   const q = await getQuote(pos.symbol);

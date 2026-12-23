@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { trendBuys, trendOf, trendSells, trendWords } from "../src/lib/quant/trend";
+import { readCandles } from "../src/lib/market/trendFeed";
 import { evaluateRules, verdictOf, type GateContext, type OrderIntent } from "../src/lib/gate/gate";
 import { DEFAULT_POLICY, focusPolicy } from "../src/lib/gate/policy";
 import { RobinhoodMcp, SIGN_IN_AGAIN, sessionEnded } from "../src/lib/broker/robinhood";
@@ -20,6 +21,10 @@ describe("the 100-day Bitcoin rule", () => {
   it("ignores today's unfinished price", () => {
     const b = [...bars(() => 100), { t: Date.UTC(2026, 11, 23), o: 500, h: 500, l: 500, c: 500, v: 1 }];
     expect(trendOf(b, now)!.close).toBe(100);
+  });
+  it("reads Coinbase candles oldest first and drops broken rows", () => {
+    expect(readCandles([[2, 1, 4, 2, 3, 9], [1, 1, 4, 2, 5, 9], [3, null, 1, 1, 1, 1]]).map((b) => [b.t, b.c])).toEqual([[1000, 5], [2000, 3]]);
+    expect(readCandles({ message: "NotFound" })).toEqual([]);
   });
   it("gives no reading on short or old data", () => {
     expect(trendOf(bars(() => 100, 90), now)).toBeNull();
