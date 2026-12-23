@@ -99,7 +99,7 @@ export async function syncEngine(running: boolean, account?: AccountView | null,
   const a = lastAccount?.venue === s.venue ? lastAccount : null;
   const active = running && s.autonomy === "autopilot" && !store.killSwitch() && a != null;
   const c = context(a);
-  await invoke("engine_config", { config: { active, live: c.live, edges: p.events && p.edges, futures: p.futures, futuresLive: liveDesk() && p.futuresLive, otherEquity: c.otherEquity, held: c.held, pairs } });
+  await invoke("engine_config", { config: { active, live: c.live, edges: p.events && p.edges && !store.buyingPaused(), futures: p.futures && !store.buyingPaused(), futuresLive: liveDesk() && p.futuresLive, otherEquity: c.otherEquity, held: c.held, pairs } });
 }
 
 const liveDesk = () => { const s = store.settings(); return s.venue === "robinhood" && s.autonomy === "autopilot" && !store.killSwitch(); };
@@ -120,6 +120,7 @@ export async function runEvents(a: AccountView | null): Promise<EventReport> {
 export async function proposeEvent(a: AccountView | null, ticker: string, probability: number, reason: string): Promise<EventReport> {
   need();
   if (store.killSwitch()) throw new Error("Kill switch engaged: no predictions.");
+  if (store.buyingPaused()) throw new Error("The owner paused buying.");
   if (eventsLive() && a?.equity == null) throw new Error("The account could not be read.");
   return recorded(await invoke<EventReport>("events_propose", { ...context(a), ticker, probability, reason }));
 }

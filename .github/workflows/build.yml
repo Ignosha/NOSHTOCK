@@ -76,7 +76,9 @@ jobs:
           ditto -c -k --keepParent "$mountpoint/NOSHTOCK.app" installer/NOSHTOCK-update.zip
           sha=$(shasum -a 256 installer/NOSHTOCK-update.zip | cut -d' ' -f1)
           echo "{\"version\":\"$NOSHTOCK_VERSION\",\"sha256\":\"$sha\",\"size\":$(stat -f %z installer/NOSHTOCK-update.zip)}" > installer/latest.json
-          (cd installer && shasum -a 256 *.dmg *.zip > SHA256SUMS.txt)
+          npm run build:connect
+          cp dist-connect/NOSHTOCK-Connect.mcpb installer/
+          (cd installer && shasum -a 256 *.dmg *.zip *.mcpb > SHA256SUMS.txt)
           echo "Verified $(lipo -archs "$exe") in the packaged application at $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
       - name: Rehearse an update, a sign-in handover and a failed update
         timeout-minutes: 8
@@ -107,4 +109,4 @@ jobs:
         run: |
           gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
             --title "NOSHTOCK $VERSION" --notes "Built from $GITHUB_SHA. Installed copies update themselves." \
-            NOSHTOCK-Universal-Intel-Apple-Silicon.dmg NOSHTOCK-update.zip latest.json SHA256SUMS.txt
+            NOSHTOCK-Universal-Intel-Apple-Silicon.dmg NOSHTOCK-update.zip NOSHTOCK-Connect.mcpb latest.json SHA256SUMS.txt

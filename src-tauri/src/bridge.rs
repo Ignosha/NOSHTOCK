@@ -13,11 +13,12 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 const MAX_BODY: usize = 4 * 1024 * 1024;
 const CALL_TIMEOUT: Duration = Duration::from_secs(240);
@@ -107,7 +108,11 @@ fn new_token() -> String {
 /// Start the bridge (once per launch) and publish the tool list.
 #[tauri::command]
 pub fn bridge_start(app: AppHandle, state: State<Bridge>, tools: Value) -> Result<BridgeInfo, String> {
-    let mut guard = state.inner.lock().map_err(|e| e.to_string())?;
+    begin(&state, app, tools, "bridge-call")
+}
+
+fn begin(bridge: &Bridge, app: AppHandle, tools: Value, event: &'static str) -> Result<BridgeInfo, String> {
+    let mut guard = bridge.inner.lock().map_err(|e| e.to_string())?;
     if let Some(s) = guard.as_ref() {
         *s.tools.lock().map_err(|e| e.to_string())? = tools;
         return Ok(BridgeInfo { url: s.url.clone(), token: s.token.clone() });
@@ -121,7 +126,7 @@ pub fn bridge_start(app: AppHandle, state: State<Bridge>, tools: Value) -> Resul
         pending: Mutex::new(HashMap::new()),
         next: AtomicU64::new(1),
     });
-    let emit: Emit = Arc::new(move |c: BridgeCall| app.emit("bridge-call", c).is_ok());
+    let emit: Emit = Arc::new(move |c: BridgeCall| app.emit(event, c).is_ok());
     serve(listener, shared.clone(), emit);
     let info = BridgeInfo { url: shared.url.clone(), token: shared.token.clone() };
     *guard = Some(shared);
@@ -131,12 +136,56 @@ pub fn bridge_start(app: AppHandle, state: State<Bridge>, tools: Value) -> Resul
 /// The page's answer to a `bridge-call` event: an MCP CallToolResult.
 #[tauri::command]
 pub fn bridge_reply(state: State<Bridge>, id: u64, result: Value) -> Result<(), String> {
-    let guard = state.inner.lock().map_err(|e| e.to_string())?;
+    finish(&state, id, result)
+}
+
+fn finish(bridge: &Bridge, id: u64, result: Value) -> Result<(), String> {
+    let guard = bridge.inner.lock().map_err(|e| e.to_string())?;
     let s = guard.as_ref().ok_or("bridge not started")?;
     if let Some(tx) = s.pending.lock().map_err(|e| e.to_string())?.remove(&id) {
         let _ = tx.send(result);
     }
     Ok(())
+}
+
+/// A second bridge with its own token and a much shorter tool list, for Claude
+/// chats. The NOSHTOCK Connect extension finds it through a file only this
+/// user can read.
+#[derive(Default)]
+pub struct Chat(Bridge);
+
+fn chat_file(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir.join("chat-link.json"))
+}
+
+fn write_private(path: &Path, body: &[u8]) -> std::io::Result<()> {
+    let _ = std::fs::remove_file(path);
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    o.open(path)?.write_all(body)
+}
+
+#[tauri::command]
+pub fn chat_start(app: AppHandle, state: State<Chat>, tools: Value) -> Result<(), String> {
+    let info = begin(&state.0, app.clone(), tools, "chat-call")?;
+    write_private(&chat_file(&app)?, &serde_json::to_vec(&info).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn chat_reply(state: State<Chat>, id: u64, result: Value) -> Result<(), String> {
+    finish(&state.0, id, result)
+}
+
+/// The page refuses every call while the link is off; this also hides the way in.
+#[tauri::command]
+pub fn chat_stop(app: AppHandle) {
+    if let Ok(f) = chat_file(&app) {
+        let _ = std::fs::remove_file(f);
+    }
 }
 
 fn respond(stream: &mut TcpStream, status: &str, body: Option<&Value>) -> std::io::Result<()> {
@@ -279,5 +328,17 @@ mod tests {
         let b = new_token();
         assert_eq!(a.len(), 64);
         assert_ne!(a, b);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn only_this_user_can_read_the_chat_link() {
+        use std::os::unix::fs::PermissionsExt;
+        let p = std::env::temp_dir().join(format!("noshtock-chat-{}.json", std::process::id()));
+        std::fs::write(&p, "old, readable by all").unwrap();
+        write_private(&p, b"new").unwrap();
+        assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read(&p).unwrap(), b"new");
+        std::fs::remove_file(p).unwrap();
     }
 }

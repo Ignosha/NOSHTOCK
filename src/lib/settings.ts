@@ -32,6 +32,8 @@ export interface Settings {
   driver: "noshx" | "pipeline" | "rules";
   /** Install new versions without asking, when nothing is trading. */
   autoUpdate: boolean;
+  /** Claude chats on this account may read this app, pause it and suggest trades. */
+  chatLink: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -56,6 +58,7 @@ export const DEFAULT_SETTINGS: Settings = {
   sweepEtfs: true,
   driver: "noshx",
   autoUpdate: true,
+  chatLink: true,
 };
 
 const K = {
@@ -65,6 +68,7 @@ const K = {
   day: "noshtock.day",
   snapshots: "noshtock.equitySnapshots",
   session: "noshtock.session",
+  owner: "noshtock.owner",
 };
 
 /** How the person entered the desk. Robinhood sign-in happens on Robinhood's own page (OAuth); the desk never sees a password. */
@@ -90,7 +94,23 @@ export function settingsAfterLogin(s: Settings, eligible: string[] | null): Sett
   return eligible ? { ...paper, rhAccount: "", rhRhsAccount: "" } : paper;
 }
 
+/** What the owner told the app, on top of its rules. */
+export interface Owner {
+  /** No buying before this time. */
+  pausedUntil: number;
+  /** Holdings the app never sells by itself. */
+  keep: string[];
+}
+
 export const store = {
+  owner: (): Owner => read(K.owner, { pausedUntil: 0, keep: [] as string[] }),
+  saveOwner: (o: Owner) => localStorage.setItem(K.owner, JSON.stringify(o)),
+  keep(symbol: string, on: boolean) {
+    const o = store.owner();
+    const rest = o.keep.filter((x) => x !== symbol);
+    store.saveOwner({ ...o, keep: on ? [...rest, symbol] : rest });
+  },
+  buyingPaused: (): boolean => store.owner().pausedUntil > Date.now(),
   session(): Session {
     try {
       return JSON.parse(localStorage.getItem(K.session) ?? "null");

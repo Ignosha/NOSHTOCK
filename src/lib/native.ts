@@ -155,6 +155,14 @@ export const bridge = {
   },
 };
 
+/** Claude chats, through the NOSHTOCK Connect extension on this computer. */
+export const chatNative = {
+  start: (tools: unknown[]) => invoke<void>("chat_start", { tools }),
+  stop: () => invoke<void>("chat_stop"),
+  reply: (id: number, result: unknown) => invoke<void>("chat_reply", { id, result }),
+  onCall: (fn: (c: BridgeCall) => void): Promise<() => void> => listen<BridgeCall>("chat-call", (e) => fn(e.payload)),
+};
+
 export function claudeAgent(run: { prompt: string; binary?: string; system: string; mcpConfig: string; resume?: string; model?: string }): Promise<string> {
   requireDesktop("Nosh X on your Claude account");
   return invoke<string>("claude_agent", {

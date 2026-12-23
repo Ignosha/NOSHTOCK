@@ -12,6 +12,7 @@ import { DEFAULT_POLICY, SMALL_ACCOUNT_LIMITS, type Policy } from "../lib/gate/p
 import { claudeCli, isDesktop, openExternal, secrets } from "../lib/native";
 import { store, type Settings as S } from "../lib/settings";
 import { updater } from "../lib/updater";
+import { autopilot } from "../lib/agent/autopilot";
 
 type Field = { k: keyof Policy; label: string; kind: "pct" | "usd" | "num" | "bool" | "list"; help?: string };
 
@@ -406,6 +407,23 @@ function UpdatesPanel({ s, save }: { s: S; save: (p: Partial<S>) => void }) {
   );
 }
 
+function ChatPanel({ s, save }: { s: S; save: (p: Partial<S>) => void }) {
+  const [owner, setOwner] = useState(store.owner());
+  const change = (f: () => void) => { f(); setOwner(store.owner()); void autopilot.ownerChanged("The owner changed what Autopilot may do."); };
+  const paused = owner.pausedUntil > Date.now();
+  return (
+    <Section title="Claude chats">
+      <label className="switch">
+        <input type="checkbox" checked={s.chatLink} onChange={(e) => save({ chatLink: e.target.checked })} />
+        <span>Let my Claude chats talk to NOSHTOCK</span>
+      </label>
+      <p className="faint">A chat can see your balance, holdings and activity, pause buying, stop all trading, protect a holding, and put a trade up for approval. It can't send an order or turn trading on. It needs the NOSHTOCK Connect extension in the Claude app, and both apps open on this computer.</p>
+      {paused && <div className="spread"><span>Buying is paused until {new Date(owner.pausedUntil).toLocaleString()}.</span><button className="btn sm" onClick={() => change(() => store.saveOwner({ ...store.owner(), pausedUntil: 0 }))}>End the pause</button></div>}
+      {owner.keep.map((x) => <div className="spread" key={x}><span>{x} is never sold automatically, not even at its stop.</span><button className="btn sm" onClick={() => change(() => store.keep(x, false))}>Let the rules manage it</button></div>)}
+    </Section>
+  );
+}
+
 export default function Settings() {
   const [s, setS] = useState(store.settings());
   const save = (patch: Partial<S>) => {
@@ -427,6 +445,7 @@ export default function Settings() {
 
       <RobinhoodPanel s={s} save={save} />
       <UpdatesPanel s={s} save={save} />
+      <ChatPanel s={s} save={save} />
       <Section title="Venue">
         <strong>{s.venue==="paper" ? "Paper" : "Live · Robinhood"}</strong>
         {s.venue==="robinhood" && <button className="btn sm" onClick={()=>save({venue:"paper",autonomy:"observe"})}>Switch to Paper</button>}

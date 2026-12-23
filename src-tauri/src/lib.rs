@@ -604,6 +604,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
         .manage(bridge::Bridge::default())
+        .manage(bridge::Chat::default())
         .invoke_handler(tauri::generate_handler![
             live_preflight,
             update::update_check,
@@ -641,7 +642,10 @@ pub fn run() {
             claude_cli,
             claude_agent,
             bridge::bridge_start,
-            bridge::bridge_reply
+            bridge::bridge_reply,
+            bridge::chat_start,
+            bridge::chat_reply,
+            bridge::chat_stop
         ])
         .setup(|app| {
             update::started(app.handle());
@@ -663,7 +667,10 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while running NOSHTOCK")
         .run(|_app, event| match event {
-            tauri::RunEvent::Exit => engine::stop(),
+            tauri::RunEvent::Exit => {
+                bridge::chat_stop(_app.clone());
+                engine::stop();
+            }
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen { .. } => {
                 if let Some(w) = _app.get_webview_window("main") {

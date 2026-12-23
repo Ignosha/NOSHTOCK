@@ -1,10 +1,62 @@
 {
-  "manifest_version":"0.3",
-  "name":"noshtock-connect",
-  "display_name":"NOSHTOCK Connect",
-  "version":"0.1.0",
-  "description":"Read-only US stock research with NOSHTOCK signals and historical comparisons. Sends symbols to Yahoo Finance.",
-  "author":{"name":"NOSHTOCK"},
-  "server":{"type":"node","entry_point":"server.cjs","mcp_config":{"command":"node","args":["${__dirname}/server.cjs"]}},
-  "tools":[{"name":"noshtock_research","description":"Review a stock and compare historical results."}]
+  "manifest_version": "0.3",
+  "name": "noshtock-connect",
+  "display_name": "NOSHTOCK Connect",
+  "version": "0.2.0",
+  "description": "Talk to the NOSHTOCK app from Claude: see what it is doing, pause it, protect a holding, and put trades up for your approval. Also researches US stocks (sends symbols to Yahoo Finance). It cannot send an order.",
+  "author": {
+    "name": "NOSHTOCK"
+  },
+  "server": {
+    "type": "node",
+    "entry_point": "server.cjs",
+    "mcp_config": {
+      "command": "node",
+      "args": [
+        "${__dirname}/server.cjs"
+      ]
+    }
+  },
+  "tools": [
+    {
+      "name": "noshtock_research",
+      "description": "Review a stock and compare historical results."
+    },
+    {
+      "name": "noshtock_status",
+      "description": "See what NOSHTOCK is doing."
+    },
+    {
+      "name": "noshtock_history",
+      "description": "Read NOSHTOCK's record."
+    },
+    {
+      "name": "noshtock_kalshi",
+      "description": "See Kalshi bets and futures."
+    },
+    {
+      "name": "noshtock_view",
+      "description": "See NOSHTOCK's view of a stock or coin."
+    },
+    {
+      "name": "noshtock_pause_buying",
+      "description": "Pause buying."
+    },
+    {
+      "name": "noshtock_keep",
+      "description": "Keep a holding."
+    },
+    {
+      "name": "noshtock_stop",
+      "description": "Stop all trading."
+    },
+    {
+      "name": "noshtock_suggest_trade",
+      "description": "Put a trade up for approval."
+    },
+    {
+      "name": "noshtock_withdraw_suggestion",
+      "description": "Withdraw a suggested trade."
+    }
+  ]
 }

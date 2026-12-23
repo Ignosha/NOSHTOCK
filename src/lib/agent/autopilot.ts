@@ -49,6 +49,8 @@ export interface QueueItem {
   note: string;
   stop: number | null;
   target: number | null;
+  /** Suggested in a Claude chat: only a person can send it, and it lapses after a day. */
+  chat?: { keep: boolean };
 }
 
 export interface LogLine {
@@ -97,7 +99,23 @@ export function policySummary(p: Policy): string {
   ].join("\n");
 }
 
+/** What the owner said beats the app's own rules. Orders the owner approves are not affected. */
+export function ownerBlocks(i: Pick<OrderIntent, "origin" | "side" | "symbol">): string {
+  if (i.origin === "person" || i.origin === "test") return "";
+  if (i.side === "buy" && store.buyingPaused()) return `You paused buying until ${new Date(store.owner().pausedUntil).toLocaleString()}.`;
+  if (i.side === "sell" && store.owner().keep.includes(i.symbol)) return `You asked to keep ${i.symbol}.`;
+  return "";
+}
+
 async function act(item: QueueItem) {
+  const blocked = ownerBlocks(item.prepared.decision.intent);
+  if (blocked) {
+    item.status = "rejected";
+    item.note = blocked;
+    queue = [item, ...queue].slice(0, 200);
+    emit();
+    return;
+  }
   const mode = store.settings().autonomy;
   const d = item.prepared.decision;
   if (mode === "observe") {
@@ -179,7 +197,7 @@ async function checkBreakout(pos: AccountView["positions"][number], price: numbe
 /** Every second while a breakout is held. */
 async function watchBreakouts() {
   const scope = store.accountScope(store.settings());
-  const held = marks.breakouts(scope).filter((s) => !justSent("sell", s));
+  const held = marks.breakouts(scope).filter((s) => !justSent("sell", s) && !store.owner().keep.includes(s));
   if (fast || !held.length || store.killSwitch()) return;
   fast = true;
   try {
@@ -247,7 +265,7 @@ async function sellWhatIsDue(policy: Policy) {
     if (testing && pos.symbol === TREND_COIN) continue; // the test sells its own coins
     try {
       const sleeve = marks.sleeve(scope, pos.symbol, policy);
-      if (sleeve === "core" || justSent("sell", pos.symbol)) continue;
+      if (sleeve === "core" || justSent("sell", pos.symbol) || store.owner().keep.includes(pos.symbol)) continue;
       if (sleeve === "trend") {
         await sellTrend(pos);
         continue;
@@ -415,7 +433,7 @@ export async function testTrade(): Promise<string> {
 }
 
 async function eventsPass(acct: AccountView, policy: Policy) {
-  if (!policy.events) return;
+  if (!policy.events || store.buyingPaused()) return;
   const r = await runEvents(acct);
   for (const line of r.log) say("info", `Predictions: ${line}`);
 }
@@ -895,6 +913,33 @@ export const autopilot = {
       if (was) autopilot.start();
     };
   },
+  /** The owner changed something outside this window. The engine hears it now, not at the next check. */
+  async ownerChanged(text: string) {
+    say("info", text);
+    await renew();
+  },
+  /** A trade written up in a Claude chat. It is judged and queued, and never sent from here, whatever the mode. */
+  async suggest(t: { symbol: string; side: "buy" | "sell"; dollars: number; reason: string; keep: boolean }): Promise<QueueItem> {
+    const crypto = t.symbol.endsWith("-USD");
+    const q = await getQuote(t.symbol);
+    const unit = crypto ? 1e8 : 1e6;
+    let quantity = Math.floor((t.dollars / q.price) * unit) / unit;
+    if (t.side === "sell") {
+      const held = (await readAccount()).positions.find((p) => p.symbol === t.symbol)?.quantity ?? 0;
+      if (!(held > 0)) throw new Error(`There is no ${t.symbol} in the account to sell.`);
+      quantity = Math.min(quantity, held);
+    }
+    const prepared = await prepare({ ...intentBase(t.symbol), origin: "person", instrument: crypto ? "crypto" : "equity", side: t.side, quantity, orderType: "market", limitPrice: null, estPrice: q.price, thesis: `Asked for in a Claude chat: ${t.reason}` });
+    const d = prepared.decision;
+    const no = d.verdict === "NO-GO";
+    const item: QueueItem = {
+      id: d.intent.id, createdAt: Date.now(), proposal: null, prepared, status: no ? "rejected" : "pending", stop: null, target: null, chat: { keep: t.keep },
+      note: no ? `NO-GO: ${d.rules.filter((x) => x.result === "NO-GO").map((x) => x.label).join(", ")}` : "Waiting for you to press Approve in NOSHTOCK.",
+    };
+    queue = [item, ...queue].slice(0, 200);
+    emit();
+    return item;
+  },
   async approve(id: string, override: boolean) {
     if (closing) return;
     const item = queue.find((q) => q.id === id);
@@ -902,6 +947,12 @@ export const autopilot = {
     if (item.prepared.scope !== store.accountScope(store.settings())) {
       item.status = "rejected";
       item.note = "Account or venue changed. Create a new proposal.";
+      emit();
+      return;
+    }
+    if (item.chat && Date.now() - item.createdAt > 24 * 3_600_000) {
+      item.status = "rejected";
+      item.note = "Older than a day. Ask for it again.";
       emit();
       return;
     }
@@ -915,6 +966,7 @@ export const autopilot = {
       const r = await execute(fresh, { override, by: "person", stop: item.stop, target: item.target });
       item.status = r.ok ? "sent" : "failed";
       item.note = r.message;
+      if (r.ok && item.chat?.keep) store.keep(item.prepared.decision.intent.symbol, true);
       say(r.ok ? "info" : "warn", r.message);
       emit();
     } finally {

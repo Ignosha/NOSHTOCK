@@ -113,8 +113,12 @@ cd src-tauri && cargo test && cargo build --example bridge_echo
 
 ## NOSHTOCK Connect (for Claude's desktop app)
 
-`connect/` holds a small, read-only MCP server that gives Claude one tool, `noshtock_research`: the desk's quant signal for a US stock, plus a walk-forward backtest of that signal against simply holding the stock, with trading costs, drawdown and a 25 bps stress case. Prices come from Yahoo Finance's free daily history. It never places trades and writes no files.
+`connect/` holds a small MCP server that lets a Claude chat talk to the NOSHTOCK app running on the same computer. A chat can read the account, holdings, activity, Kalshi bets and the reasons behind each decision. It can pause buying, stop all trading, protect a holding from automatic selling, and put a trade up for approval. **It cannot send an order or turn trading on.** A suggested trade waits on the Autopilot page until a person presses Approve, whatever mode Autopilot is in, and lapses after a day.
 
-**Install:** download the `NOSHTOCK-Connect` artifact from the latest CI run, unzip it, and double-click `NOSHTOCK-Connect.mcpb`. Claude's desktop app opens and offers to install it; click **Install**. It needs Node.js, which Claude's desktop app supplies. Then ask Claude something like "Use NOSHTOCK to research NVDA".
+`noshtock_research` works without the app: the desk's quant signal for a US stock and a walk-forward backtest against holding it, from Yahoo Finance's free daily history.
+
+**Install:** download `NOSHTOCK-Connect.mcpb` from the [latest release](https://github.com/Ignosha/NOSHTOCK/releases/latest) and double-click it. Claude's desktop app offers to install it. Then ask a chat "What is NOSHTOCK doing?". Turn the link off under Settings, Claude chats.
+
+**How it connects:** the app opens a port on 127.0.0.1 with a new random token each launch, and writes both to `chat-link.json` in its data folder, readable only by you. Account numbers are masked in every reply.
 
 **Build it yourself:** `npm run build:connect` writes `dist-connect/NOSHTOCK-Connect.mcpb`. The build compiles the app's own `src/lib/quant` code into the bundle, so its signal always matches the desk's.
