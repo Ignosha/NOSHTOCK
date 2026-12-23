@@ -1,0 +1,13 @@
+name: Crypto lab
+on: { push: { branches: ["claude/crypto-lab"] } }
+permissions: { contents: read }
+jobs:
+  lab:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm i --no-save esbuild
+      - run: npx esbuild lab/lab.ts --bundle --platform=node --format=esm --outfile=/tmp/lab.mjs && node /tmp/lab.mjs
