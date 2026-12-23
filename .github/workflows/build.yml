@@ -36,7 +36,16 @@ jobs:
       - name: Build one universal disk image
         env:
           VITE_BUILD_ID: ${{ github.sha }}
-        run: npx tauri build --target universal-apple-darwin --bundles app,dmg
+        run: |
+          npx tauri build --target universal-apple-darwin --no-bundle
+          # macOS sometimes keeps the new disk image busy. Packaging again fixes it.
+          for try in 1 2 3 4; do
+            npx tauri bundle --target universal-apple-darwin --bundles app,dmg && exit 0
+            for d in /Volumes/NOSHTOCK* /Volumes/dmg.*; do [ -e "$d" ] && hdiutil detach "$d" -force || true; done
+            rm -rf src-tauri/target/universal-apple-darwin/release/bundle
+            sleep $((try * 20))
+          done
+          exit 1
       - name: Verify the packaged app and prepare the download
         shell: bash
         run: |
