@@ -13,7 +13,7 @@ The design follows noshashi's Ledger Desk look, mixed with Robinhood's green/ora
 | Crypto | Every coin in CoinGecko's public directory, ranked by market cap with search. Coins Robinhood can trade for your account are marked. |
 | Symbol | Live chart, 7-factor quant score, walk-forward backtest, SEC issuer read, options read, headlines, ask-the-analyst and an order ticket that runs through the gate. Global tickers (e.g. `7203.T`, `VOD.L`) can be researched; they can't be traded. |
 | Options | Cboe delayed chains, expected move, payoff chart and option tickets. |
-| Futures | Front-month contracts across indexes, rates, energy, metals, grains and FX. Research only: the Robinhood MCP has no futures order tools. |
+| Futures | Live front-month prices, plus Kalshi perpetual futures by hand or automatically (Bitcoin, long or short with its 100-day trend). Paper until you add a Kalshi key and turn real futures on. The Robinhood MCP has no futures order tools. |
 | Nosh X | The desk's own AI, running on Claude. Chat with it about any stock, coin, option or your account; it reads live data through the desk's tools, proposes trades only through the gate, and learns from its measured track record. |
 | Autopilot | Nosh X researches the best names from the full-market sweep each cycle and proposes trades. Autonomy is Observe, Propose (you approve) or Autopilot. |
 | Transfers | Live: Robinhood cash, buying power and pending deposits, plus a button to Robinhood's own deposit screen for ACH, debit card and Apple Pay. Paper: add or withdraw simulated cash, recorded in the ledger. |
@@ -106,7 +106,7 @@ cd src-tauri && cargo test && cargo build --example bridge_echo
 
 ## Limits
 
-- Futures are research only; Robinhood's agent MCP doesn't expose futures orders.
+- Futures orders go to Kalshi with your own key; Robinhood's agent MCP doesn't expose futures orders.
 - Only US-listed securities and Robinhood-supported crypto pairs can be traded. Anything else is research only.
 - The free sources are keyless and rate-limited (CoinGecko allows about 30 calls a minute). The full-market sweep paces itself and resumes where it stopped.
 - Options quotes from Cboe are delayed; the gate checks freshness before using them.

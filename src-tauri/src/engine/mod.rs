@@ -557,10 +557,12 @@ mod tests {
                 check("futures", btc.is_some_and(|m| (m.bid / m.unit / spot - 1.0).abs() < 0.01), format!("{} markets, spot {spot:.0}, {btc:?}", ms.len()));
                 println!("     others: {:?}", ms.iter().map(|m| m.ticker.as_str()).take(25).collect::<Vec<_>>());
                 if let Some(m) = btc {
-                    let bars = engine().live().hourly.get("BTC").cloned().unwrap_or_default();
-                    println!("     futures idea now: {:?}", futures::idea(&bars, 0.0026));
-                    let forced = futures::Idea { long: true, stop: 0.01, target: 0.03, why: "Test on paper" };
-                    match futures::open(&db, m, &forced, false, Some(5.0)).await {
+                    let gap = futures::read_gap(&db).await;
+                    check("futures trend", gap.is_ok(), format!("{gap:?}"));
+                    // What the plan would do right now, on paper; a plain test order when it would wait.
+                    let forced = gap.ok().and_then(futures::idea).unwrap_or(futures::Idea { long: true, stop: 0.01, target: 0.03, why: "Test on paper", trend: false });
+                    let asked = (!forced.trend).then_some(5.0);
+                    match futures::open(&db, m, &forced, false, asked).await {
                         Ok(t) => {
                             println!("     {t}");
                             let id = futures::all(&db::open(&db).unwrap()).unwrap()[0].id.clone();

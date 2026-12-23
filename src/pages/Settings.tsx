@@ -25,7 +25,7 @@ const POLICY_FIELDS: { group: string; fields: Field[] }[] = [
       { k: "cryptoBreakouts", label: "Buy five-minute crypto jumps", kind: "bool", help: "Off for a reason: over 12 months of real prices these lost about 1.9% per trade, nearly all of it fees." },
       { k: "maxOrderPct", label: "Order cap as a share of the account (0 = fixed)", kind: "pct" },
       { k: "edges", label: "Arbitrage, lag, tail, spread and incentive orders", kind: "bool" },
-      { k: "futures", label: "Trade futures automatically (BTC, ETH, SOL, XRP)", kind: "bool" },
+      { k: "futures", label: "Trade Bitcoin futures automatically, long or short", kind: "bool" },
       { k: "futuresLive", label: "Send real futures orders (needs Kalshi's futures approval)", kind: "bool" },
       { k: "events", label: "Predict event contracts", kind: "bool" },
       { k: "eventsLive", label: "Send real Kalshi orders (needs your key below)", kind: "bool" },

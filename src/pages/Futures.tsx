@@ -102,13 +102,14 @@ function TradeFutures() {
       </div>
       <p className="faint">{m ? `Bid $${m.bid} · ask $${m.ask} per contract. ` : ""}Yours get a 3% stop and a 6% target, watched every second while the app is open. Positions never use borrowed money.</p>
       {msg && <div className="note" role="status">{msg}</div>}
+      <p className="faint">Automatic futures trade Bitcoin only: long above its 100-day average, short below it, with half the futures balance and no borrowed money. A short loses when Bitcoin rises, and there is no close stop, so a sudden jump hurts.</p>
       <div className="line"><span>Automatic futures</span><span className="faint">{s?.notes.futures ?? "starting…"}</span></div>
       {open.map((p) => {
         const now = s?.perps.find((x) => x.ticker === p.ticker);
         const price = now ? (p.long ? now.bid : now.ask) : null;
         const gain = price == null ? null : (price - p.entry) * p.contracts * (p.long ? 1 : -1) - p.fees;
         return <div className="line" key={p.id}>
-          <span><strong>{p.live ? "LIVE" : "PAPER"} · {p.long ? "LONG" : "SHORT"}</strong> {p.contracts} {p.ticker}<br /><span className="faint">{p.why} · in at ${p.entry.toFixed(4)} · stop ${p.stop.toFixed(4)} · target ${p.target.toFixed(4)}{p.state !== "open" ? ` · ${p.state} ${p.note}` : ""}</span></span>
+          <span><strong>{p.live ? "LIVE" : "PAPER"} · {p.long ? "LONG" : "SHORT"}</strong> {p.contracts} {p.ticker}<br /><span className="faint">{p.why} · in at ${p.entry.toFixed(4)} {p.why.includes("100-day trend") ? " · closes when the trend turns" : ` · stop $${p.stop.toFixed(4)} · target $${p.target.toFixed(4)}`}{p.state !== "open" ? ` · ${p.state} ${p.note}` : ""}</span></span>
           <span className="row"><span className={`num ${gain == null ? "" : gain >= 0 ? "up" : "down"}`}>{fmt.usd(gain)}</span><button className="btn sm" disabled={busy} onClick={() => run(() => futuresClose(p.id))}>Close</button></span>
         </div>;
       })}
