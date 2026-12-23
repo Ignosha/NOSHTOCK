@@ -30,6 +30,8 @@ export interface Settings {
   sweepEtfs: boolean;
   /** Who runs autopilot cycles: Nosh X as an agent with the desk tools, the fixed research pipeline, or the free rules (no AI, no usage). */
   driver: "noshx" | "pipeline" | "rules";
+  /** Install new versions without asking, when nothing is trading. */
+  autoUpdate: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -53,6 +55,7 @@ export const DEFAULT_SETTINGS: Settings = {
   minAdvDollars: 20_000_000,
   sweepEtfs: true,
   driver: "noshx",
+  autoUpdate: true,
 };
 
 const K = {

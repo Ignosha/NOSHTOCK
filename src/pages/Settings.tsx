@@ -11,6 +11,7 @@ import { robinhood, rhPortfolio, rhAccounts, ROBINHOOD_MCP_URL, type RhAccount }
 import { DEFAULT_POLICY, SMALL_ACCOUNT_LIMITS, type Policy } from "../lib/gate/policy";
 import { claudeCli, isDesktop, openExternal, secrets } from "../lib/native";
 import { store, type Settings as S } from "../lib/settings";
+import { updater } from "../lib/updater";
 
 type Field = { k: keyof Policy; label: string; kind: "pct" | "usd" | "num" | "bool" | "list"; help?: string };
 
@@ -385,6 +386,26 @@ function EnginePanel({ s, save }: { s: S; save: (x: Partial<S>) => void }) {
   );
 }
 
+function UpdatesPanel({ s, save }: { s: S; save: (p: Partial<S>) => void }) {
+  useTick(useCallback((f: () => void) => updater.onChange(f) as () => void, []));
+  const u = updater.view();
+  const working = u.phase === "checking" || u.phase === "downloading" || u.phase === "installing";
+  return (
+    <Section title="Updates" aside={u.current && <span className="faint mono">version {u.current}</span>}>
+      <p className="muted" role="status">{u.say}</p>
+      <label className="switch">
+        <input type="checkbox" checked={s.autoUpdate} onChange={(e) => save({ autoUpdate: e.target.checked })} />
+        <span>Install new versions by itself</span>
+      </label>
+      <p className="faint">It restarts only when nothing is trading and you haven't touched the app for three minutes. Your sign-ins and settings stay. If a new version won't open, the old one comes back.</p>
+      <div className="row">
+        <button className="btn sm" disabled={!isDesktop() || working} onClick={() => void updater.check(true)}>Check now</button>
+        {u.phase === "ready" && <button className="btn sm primary" onClick={() => void updater.install()}>Restart and update</button>}
+      </div>
+    </Section>
+  );
+}
+
 export default function Settings() {
   const [s, setS] = useState(store.settings());
   const save = (patch: Partial<S>) => {
@@ -405,6 +426,7 @@ export default function Settings() {
       {!isDesktop() && <Unfilled why="keychain, ledger and broker features need the desktop app (npm run tauri:dev)" />}
 
       <RobinhoodPanel s={s} save={save} />
+      <UpdatesPanel s={s} save={save} />
       <Section title="Venue">
         <strong>{s.venue==="paper" ? "Paper" : "Live · Robinhood"}</strong>
         {s.venue==="robinhood" && <button className="btn sm" onClick={()=>save({venue:"paper",autonomy:"observe"})}>Switch to Paper</button>}

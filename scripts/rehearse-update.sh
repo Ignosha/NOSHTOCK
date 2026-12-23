@@ -1,0 +1,46 @@
+#!/bin/bash
+# Runs the packaged app's own update helper on a build machine: once with a good
+# new version and once with one that will not start. The sign-in is a made-up value.
+set -euo pipefail
+zip=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+root=$(mktemp -d)
+bundle="$root/NOSHTOCK.app"
+work="$HOME/Library/Application Support/app.noshtock.desk/update"
+sign_in='{"kalshi.key_id":"rehearsal-only"}'
+mkdir -p "$work"
+ditto -x -k "$zip" "$root"
+exe=$(ls "$bundle/Contents/MacOS/"*)
+version=$("$exe" --app-version)
+plan() { echo "{\"from\":\"0.1.0\",\"to\":\"$version\",\"ok\":true,\"why\":\"\"}" > "$work/pending.json"; }
+quit_app() { pkill -f "$root" || true; sleep 3; }
+finish() { printf '%s' "$sign_in" | "$exe" --finish-update 999999 "$bundle" "$work"; }
+
+echo "The old version saves a sign-in"
+printf '%s' "$sign_in" | "$exe" --adopt-sign-ins
+
+echo "A good update, with different code so macOS treats it as another program"
+rm -rf "$work/staged"; mkdir -p "$work/staged"
+ditto "$bundle" "$work/staged/NOSHTOCK.app"
+codesign --force --deep --sign - "$work/staged/NOSHTOCK.app"
+old_hash=$(shasum -a 256 "$exe" | cut -d' ' -f1)
+plan
+finish
+[[ $(shasum -a 256 "$exe" | cut -d' ' -f1) != "$old_hash" ]]
+[[ $(cat "$work/loaded.json") == "\"$version\"" ]]
+[[ -d "$work/previous.app" && ! -e "$work/failed.json" ]]
+echo "The new version opened and read the sign-in without asking"
+quit_app
+
+echo "A version that will not start"
+good_hash=$(shasum -a 256 "$exe" | cut -d' ' -f1)
+rm -rf "$work/staged"; mkdir -p "$work/staged"
+ditto "$bundle" "$work/staged/NOSHTOCK.app"
+printf '#!/bin/sh\nexit 1\n' > "$work/staged/NOSHTOCK.app/Contents/MacOS/$(basename "$exe")"
+plan
+if finish; then echo "a broken version was accepted"; exit 1; fi
+[[ $(shasum -a 256 "$exe" | cut -d' ' -f1) == "$good_hash" ]]
+grep -q "$version" "$work/failed-versions.json"
+for _ in $(seq 60); do pgrep -f "$bundle" >/dev/null && break; sleep 1; done
+pgrep -f "$bundle" >/dev/null
+echo "The old version came back and opened"
+quit_app

@@ -18,6 +18,7 @@ import Futures from "./pages/Futures";
 import Predictions from "./pages/Predictions";
 import { TelemetryBar } from "./components/DeskTelemetry";
 import { LiveStrip } from "./components/LiveStrip";
+import { startUpdater } from "./lib/updater";
 import { adoptCryptoFocus, adoptParking } from "./lib/agent/golive";
 import Crypto from "./pages/Crypto";
 import Transfers from "./pages/Transfers";
@@ -267,6 +268,8 @@ export default function App() {
     });
     return () => { active = false; };
   }, [session, settings.venue]);
+
+  useEffect(() => { if (isDesktop()) return startUpdater(); }, []);
 
   // The crypto plan applies to setups made by older versions. Paper stays paper.
   useEffect(() => { if (isDesktop()) { adoptCryptoFocus(); adoptParking(); } }, []);

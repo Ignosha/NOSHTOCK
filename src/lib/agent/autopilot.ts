@@ -67,6 +67,7 @@ let fast = false;
 let busy = false;
 let lastMemo = "";
 let testing = false;
+let closing = false; // the app is about to restart for an update
 let cryptoNote = "";
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((f) => f());
@@ -381,7 +382,7 @@ const TEST_USD = 1.5;
 export async function testTrade(): Promise<string> {
   const s = store.settings();
   if (s.venue !== "robinhood" || robinhood.state !== "connected") throw new Error("Start real trading first.");
-  if (busy || testing) throw new Error("The desk is busy with a check. Try again in a minute.");
+  if (busy || testing || closing) throw new Error("The desk is busy with a check. Try again in a minute.");
   testing = true;
   try {
     const before = await readAccount();
@@ -667,7 +668,7 @@ async function guardPass(): Promise<void> {
 }
 
 export async function runCycle(): Promise<void> {
-  if (busy || testing) return;
+  if (busy || testing || closing) return;
   busy = true;
   emit();
   let s = store.settings();
@@ -861,7 +862,7 @@ export const autopilot = {
     return () => listeners.delete(fn);
   },
   start() {
-    if (timer) return;
+    if (timer || closing) return;
     store.setAutopilotOn(true);
     const minutes = Math.max(5, store.settings().cycleMinutes);
     wire();
@@ -877,7 +878,25 @@ export const autopilot = {
     void syncEngine(false).catch(() => undefined);
     say("info", "Scheduler off");
   },
+  /** Nothing is being checked, sent or signed in, and the last order has had time to show in the account. */
+  idle(): boolean {
+    const settled = queue.every((q) => q.status !== "sent" || Date.now() - q.createdAt > 5 * 60_000);
+    return settled && !busy && !testing && !exiting && !entering && !fast && !approving.size && !["connecting", "awaiting-browser"].includes(robinhood.state);
+  },
+  /** Stop starting anything, without forgetting that Autopilot was on. Returns how to carry on. */
+  hold(): () => void {
+    const was = timer != null;
+    closing = true;
+    if (timer) clearInterval(timer);
+    timer = null;
+    void syncEngine(false).catch(() => undefined);
+    return () => {
+      closing = false;
+      if (was) autopilot.start();
+    };
+  },
   async approve(id: string, override: boolean) {
+    if (closing) return;
     const item = queue.find((q) => q.id === id);
     if (!item || item.status !== "pending") return;
     if (item.prepared.scope !== store.accountScope(store.settings())) {

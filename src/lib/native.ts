@@ -111,6 +111,27 @@ export async function notify(title: string, body: string): Promise<void> {
   if (granted) n.sendNotification({ title, body });
 }
 
+export interface UpdateFound {
+  current: string | null;
+  latest: string | null;
+  newer: boolean;
+  failed_before: boolean;
+  blocked: string | null;
+}
+export interface UpdateOutcome {
+  from: string;
+  to: string;
+  ok: boolean;
+  why: string;
+}
+export const nativeUpdate = {
+  check: () => invoke<UpdateFound>("update_check"),
+  download: () => invoke<string>("update_download"),
+  /** Quits the app. The new version opens by itself. */
+  install: () => invoke<void>("update_install"),
+  loaded: () => invoke<UpdateOutcome | null>("update_loaded"),
+};
+
 /** Nosh X desk bridge (local MCP server that relays tool calls to this page). */
 export interface BridgeInfo {
   url: string;

@@ -32,6 +32,7 @@ pub mod host;
 pub mod ledger;
 pub mod ownership;
 pub mod record;
+pub mod update;
 
 use ledger::*;
 
@@ -594,6 +595,9 @@ fn live_preflight(notional: f64, cap: f64, quantity: f64, reviewed_at: u64, verd
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if let Some(code) = update::cli() {
+        std::process::exit(code);
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_opener::init())
@@ -602,6 +606,10 @@ pub fn run() {
         .manage(bridge::Bridge::default())
         .invoke_handler(tauri::generate_handler![
             live_preflight,
+            update::update_check,
+            update::update_download,
+            update::update_install,
+            update::update_loaded,
             crypto_report,
             engine_config,
             engine_status,
@@ -636,6 +644,7 @@ pub fn run() {
             bridge::bridge_reply
         ])
         .setup(|app| {
+            update::started(app.handle());
             // Without the engine the feeds never connect, and that already blocks every new order.
             if let Err(e) = host::set(app.handle().clone()).and_then(engine::start) {
                 eprintln!("engine: {e}");

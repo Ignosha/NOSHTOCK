@@ -233,7 +233,7 @@ pub fn refuse(xs: &[Position], live: bool, equity: f64, at: i64) -> Option<Strin
 }
 
 /// Two futures orders can never be worked out from the same balance.
-static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub async fn open(path: &Path, perp: &Perp, idea: &Idea, live: bool, asked: Option<f64>) -> Result<String, String> {
     let _one = LOCK.lock().await;
