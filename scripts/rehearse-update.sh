@@ -29,6 +29,19 @@ finish || { cat "$work/failed.json"; exit 1; }
 [[ $(cat "$work/loaded.json") == "\"$version\"" ]]
 [[ -d "$work/previous.app" && ! -e "$work/failed.json" ]]
 echo "The new version opened and read the sign-in without asking"
+
+echo "A Claude chat asks the open app what it is doing"
+server=dist-connect/stage/server.cjs
+link="$HOME/Library/Application Support/app.noshtock.desk/chat-link.json"
+for _ in $(seq 30); do [[ -e "$link" ]] && break; sleep 1; done
+[[ $(stat -f %Lp "$link") == 600 ]]
+chat() { (printf '%s\n' "$1"; sleep 25) | node "$server" | head -1; }
+status=$(chat '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"noshtock_status","arguments":{}}}')
+echo "$status"
+grep -q 'autopilotOn' <<< "$status"
+paused=$(chat '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"noshtock_pause_buying","arguments":{"hours":1}}}')
+echo "$paused"
+grep -q 'buyingPausedUntil' <<< "$paused"
 quit_app
 
 echo "A version that will not start"
