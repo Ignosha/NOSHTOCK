@@ -269,7 +269,7 @@ export async function prepare(intent: OrderIntent): Promise<PreparedOrder> {
       return intent.origin === "trend" ? [...kept, { id: "cShock", label: "Market state", value: r.regime ?? "unfilled", limit: "no shock", ok: r.regime !== "SHOCK", reason: "A volatility shock delays a buy until it passes." }] : kept;
     }, () => null);
   }
-  const trend = intent.origin === "trend" ? await readTrend().catch(() => null) : null;
+  const trend = intent.origin === "trend" || (intent.origin === "core" && policy.parkIdle) ? await readTrend().catch(() => null) : null;
   let earnings: string | null = null;
   if (policy.earningsBlackoutDays > 0 && intent.side === "buy" && intent.instrument !== "crypto" && intent.origin !== "core" && robinhood.state === "connected") {
     // Funds have no report, and an unread date is recorded as unknown rather than guessed.

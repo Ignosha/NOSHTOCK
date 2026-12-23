@@ -15,6 +15,14 @@ export function adoptCryptoFocus(): void {
   localStorage.setItem(FOCUSED, "1");
 }
 
+const PARKED = "noshtock.parkIdle.v1";
+/** Once per install: Bitcoin's waiting money moves from cash to SPY, as the owner chose. */
+export function adoptParking(): void {
+  if (localStorage.getItem(PARKED) === "1") return;
+  if (store.policy().cryptoFocus) store.savePolicy({ ...store.policy(), parkIdle: true });
+  localStorage.setItem(PARKED, "1");
+}
+
 /** The account agents may trade. A saved choice wins while Robinhood still allows it. */
 async function pickAccount(): Promise<Pick<Settings, "rhAccount" | "rhRhsAccount">> {
   const list = rhAccounts(await robinhood.accounts());

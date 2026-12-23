@@ -39,8 +39,13 @@ export const trendBuys = (t: Trend | null): boolean => !!t && t.close > t.buyAbo
 export const trendSells = (t: Trend | null): boolean => !!t && t.close < t.sellBelow;
 
 const usd = (x: number) => `$${Math.round(x).toLocaleString("en-US")}`;
-export function trendWords(t: Trend, held: boolean): string {
+/** The share of the account that belongs in SPY: Bitcoin's share waits there while Bitcoin is neither held nor a buy. */
+export function spyShare(p: { corePct: number; cryptoPct: number; parkIdle: boolean }, t: Trend | null, holdsBitcoin: boolean): number {
+  return p.corePct + (p.parkIdle && p.corePct > 0 && t && !holdsBitcoin && !trendBuys(t) ? p.cryptoPct : 0);
+}
+
+export function trendWords(t: Trend, held: boolean, parked = false): string {
   const where = `Bitcoin last closed at ${usd(t.close)}, ${Math.abs(t.gap * 100).toFixed(0)}% ${t.gap < 0 ? "below" : "above"} its ${TREND_DAYS}-day average of ${usd(t.average)}.`;
   if (held) return `${where} Holding. It sells after a daily close below ${usd(t.sellBelow)}.`;
-  return trendBuys(t) ? `${where} That is a buy.` : `${where} Waiting in cash. It buys after a daily close above ${usd(t.buyAbove)}.`;
+  return trendBuys(t) ? `${where} That is a buy.` : `${where} Waiting in ${parked ? "SPY" : "cash"}. It buys after a daily close above ${usd(t.buyAbove)}.`;
 }

@@ -18,7 +18,8 @@ const POLICY_FIELDS: { group: string; fields: Field[] }[] = [
   {
     group: "Growth plan",
     fields: [
-      { k: "corePct", label: "Growth core: hold in SPY", kind: "pct", help: "Bought and held through falls. The desk never sells it." },
+      { k: "corePct", label: "Growth core: hold in SPY", kind: "pct", help: "Bought and held through falls. The desk never sells this part." },
+      { k: "parkIdle", label: "Keep Bitcoin's money in SPY while its trend is down", kind: "bool", help: "Off keeps it in cash. SPY can fall too, and often falls when Bitcoin does." },
       { k: "moonshotPct", label: "Moonshot: most in one high-risk stock", kind: "pct", help: "0 turns moonshots off. Expect to lose most of this money most of the time." },
       { k: "cryptoPct", label: "Bitcoin: most of the account", kind: "pct", help: "Held only above its 100-day average. Robinhood charges about 0.95% each way." },
       { k: "cryptoFocus", label: "Crypto first: no stock research, moonshots or news buys", kind: "bool" },

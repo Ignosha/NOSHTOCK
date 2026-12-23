@@ -13,7 +13,7 @@ import type { Signal } from "../quant/signals";
 import type { OptionContract } from "../market/cboe";
 import { daysToExpiry } from "../market/cboe";
 import { MIN_FRACTIONAL_ORDER_USD } from "../quant/fit";
-import { TREND_COIN, TREND_DAYS, trendBuys, type Trend } from "../quant/trend";
+import { TREND_COIN, TREND_DAYS, spyShare, trendBuys, type Trend } from "../quant/trend";
 import { CORE_SYMBOL } from "../agent/sleeves";
 import { canonical, sha256Hex, type Policy, policyHash } from "./policy";
 
@@ -111,7 +111,7 @@ export function evaluateRules(intent: OrderIntent, ctx: GateContext, now = Date.
   const breakout = intent.origin === "breakout";
   const trend = intent.origin === "trend";
   const test = intent.origin === "test";
-  const maxWeight = test ? 1 : core ? p.corePct + 0.02 : moon ? p.moonshotPct : intent.instrument === "crypto" && p.cryptoPct > 0 ? p.cryptoPct : p.maxPositionPct;
+  const maxWeight = test ? 1 : core ? spyShare(p, ctx.trend ?? null, false) + 0.02 : moon ? p.moonshotPct : intent.instrument === "crypto" && p.cryptoPct > 0 ? p.cryptoPct : p.maxPositionPct;
   const minPrice = moon ? 1 : p.minPrice;
   const maxVol = moon ? Math.max(2.5, p.maxAnnualVol) : p.maxAnnualVol;
   const minScore = moon ? Math.max(40, p.minCompositeScore) : p.minCompositeScore;

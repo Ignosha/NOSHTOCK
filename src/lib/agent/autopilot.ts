@@ -25,7 +25,7 @@ import { getDaily, getQuote, sessionOpen } from "../market/yahoo";
 import { atr as atrOf } from "../quant/indicators";
 import { breakoutExit, exitReason } from "../quant/exits";
 import { readTrend } from "../market/trendFeed";
-import { TREND_COIN, trendBuys, trendSells, trendWords } from "../quant/trend";
+import { TREND_COIN, spyShare, trendBuys, trendSells, trendWords } from "../quant/trend";
 import { fitQuantity, largestOrder, MIN_FRACTIONAL_ORDER_USD } from "../quant/fit";
 import { blocks, checkNews } from "./newsGuard";
 import { insidersFirst } from "./insiders";
@@ -304,18 +304,46 @@ async function buyShares(origin: "core" | "moonshot", symbol: string, dollars: n
   await send({ ...intentBase(symbol), origin, instrument: "equity", side: "buy", quantity, orderType: "market", limitPrice: null, estPrice: q.price, thesis }, null, null);
 }
 
-/** Growth core: build SPY up to its share of the account and hold it. It never sells. */
+const holdsBitcoin = (acct: AccountView) => acct.positions.some((p) => p.symbol === TREND_COIN && p.quantity > 0);
+
+/** Growth core: build SPY up to its share of the account and hold it. Only money parked here for Bitcoin is ever sold. */
 async function corePass(acct: AccountView, policy: Policy) {
   if (!(policy.corePct > 0) || !acct.equity || justSent("buy", CORE_SYMBOL)) return;
   const held = acct.positions.find((p) => p.symbol === CORE_SYMBOL && p.instrument === "equity");
   const price = held ? (await getQuote(CORE_SYMBOL)).price : 0;
-  const gap = policy.corePct * acct.equity - (held ? held.quantity * price : 0);
+  const share = spyShare(policy, policy.parkIdle ? await readTrend().catch(() => null) : null, holdsBitcoin(acct));
+  const gap = share * acct.equity - (held ? held.quantity * price : 0);
   if (gap < Math.max(MIN_FRACTIONAL_ORDER_USD, acct.equity * 0.05)) return;
   const cash = spendable(acct);
-  await buyShares("core", CORE_SYMBOL, Math.min(gap, policy.maxOrderNotional * 0.99, cash == null ? Infinity : cash * 0.95), `Growth core: hold ${(policy.corePct * 100).toFixed(0)}% of the account in SPY.`);
+  await buyShares("core", CORE_SYMBOL, Math.min(gap, policy.maxOrderNotional * 0.99, cash == null ? Infinity : cash * 0.95), `Hold ${(share * 100).toFixed(0)}% of the account in SPY${share > policy.corePct ? ", including money waiting for Bitcoin's trend to turn up" : ""}.`);
 }
 
-/** Bitcoin while its trend is up, cash while it is not. It always says which, and why. */
+const UNPARKED = "noshtock.unparkedAt";
+/** Sell the SPY that was only waiting for Bitcoin. True while that has to finish before Bitcoin is bought. */
+async function unpark(acct: AccountView, policy: Policy, dollars: number): Promise<boolean> {
+  const spy = acct.positions.find((p) => p.symbol === CORE_SYMBOL && p.instrument === "equity");
+  const q = spy ? await getQuote(CORE_SYMBOL) : null;
+  const excess = spy && q ? spy.quantity * q.price - policy.corePct * acct.equity! : 0;
+  if (spy && q && excess >= Math.max(MIN_FRACTIONAL_ORDER_USD, acct.equity! * 0.05)) {
+    if (justSent("sell", CORE_SYMBOL)) return true;
+    if (!sessionOpen(q)) {
+      say("info", "Crypto: Bitcoin is a buy. Waiting for the stock market to open, to sell the SPY held for it.");
+      return true;
+    }
+    const quantity = Math.floor(Math.min(excess, policy.maxOrderNotional * 0.99) / q.price * 1e6) / 1e6;
+    localStorage.setItem(UNPARKED, String(Date.now()));
+    await send({ ...intentBase(CORE_SYMBOL), origin: "exit-rule", instrument: "equity", side: "sell", quantity: Math.min(quantity, spy.quantity), orderType: "market", limitPrice: null, estPrice: q.price, thesis: "Bitcoin's trend turned up: selling the SPY that was waiting for it." }, null, null);
+    return true;
+  }
+  // Sale money can take a day to be spendable on crypto. Buying with half of it would lock in a half-size position.
+  if (dollars < acct.equity! * policy.cryptoPct * 0.8 && Date.now() - Number(localStorage.getItem(UNPARKED) ?? 0) < 5 * 86_400_000) {
+    say("info", "Crypto: waiting for the SPY sale to settle before buying Bitcoin.");
+    return true;
+  }
+  return false;
+}
+
+/** Bitcoin while its trend is up; SPY or cash while it is not. It always says which, and why. */
 async function cryptoPass(acct: AccountView, policy: Policy) {
   if (!(policy.cryptoPct > 0) || !acct.equity || testing) return;
   const t = await readTrend();
@@ -323,12 +351,13 @@ async function cryptoPass(acct: AccountView, policy: Policy) {
     say("warn", "Crypto: Bitcoin's daily prices could not be read, so nothing was bought.");
     return;
   }
-  const held = acct.positions.some((p) => p.symbol === TREND_COIN);
-  cryptoNote = trendWords(t, held);
+  const held = holdsBitcoin(acct);
+  cryptoNote = trendWords(t, held, spyShare(policy, t, held) > policy.corePct);
   say("info", `Crypto: ${cryptoNote}`);
   if (held || !trendBuys(t) || justSent("buy", TREND_COIN)) return;
   const q = await getQuote(TREND_COIN);
   const dollars = Math.min(acct.equity * policy.cryptoPct, store.policy().maxOrderNotional, (spendable(acct) ?? 0) * 0.97) * 0.98;
+  if (policy.parkIdle && (await unpark(acct, policy, dollars))) return;
   if (dollars < MIN_FRACTIONAL_ORDER_USD) {
     say("warn", `Crypto: only $${Math.max(0, dollars).toFixed(2)} is free, and the smallest order is $${MIN_FRACTIONAL_ORDER_USD}.`);
     return;

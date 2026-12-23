@@ -47,6 +47,7 @@ export interface Policy {
   moonshotPct: number; // most of equity in one high-risk stock; 0 = off
   cryptoPct: number; // of equity in Bitcoin while its trend is up; 0 = off
   cryptoFocus: boolean; // crypto first: no moonshots, news buys or stock research
+  parkIdle: boolean; // Bitcoin's share waits in SPY, not cash, while its trend is down
   cryptoBreakouts: boolean; // buy five-minute volume jumps; fees made these lose in testing
   maxOrderPct: number; // the order cap follows equity at this share; 0 = the dollar cap stays fixed
   edges: boolean; // arbitrage, lag, tail, spread and incentive orders on Kalshi
@@ -97,6 +98,7 @@ export const DEFAULT_POLICY: Policy = {
   moonshotPct: 0,
   cryptoPct: 0,
   cryptoFocus: false,
+  parkIdle: false,
   cryptoBreakouts: false,
   maxOrderPct: 0,
   edges: true,
@@ -138,10 +140,11 @@ export const SMALL_ACCOUNT_LIMITS: Partial<Policy> = {
   allowShort: false,
 };
 
-/** Crypto first: up to 70% in Bitcoin while its trend is up, 25% in SPY, the rest in cash for fees. */
+/** Crypto first: 70% in Bitcoin while its trend is up and in SPY while it is not, 25% always in SPY, the rest in cash for fees. */
 export const CRYPTO_FOCUS: Partial<Policy> = {
   cryptoFocus: true,
   cryptoPct: 0.7,
+  parkIdle: true,
   cryptoBreakouts: false,
   corePct: 0.25,
   moonshotPct: 0,

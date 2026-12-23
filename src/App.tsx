@@ -18,7 +18,7 @@ import Futures from "./pages/Futures";
 import Predictions from "./pages/Predictions";
 import { TelemetryBar } from "./components/DeskTelemetry";
 import { LiveStrip } from "./components/LiveStrip";
-import { adoptCryptoFocus } from "./lib/agent/golive";
+import { adoptCryptoFocus, adoptParking } from "./lib/agent/golive";
 import Crypto from "./pages/Crypto";
 import Transfers from "./pages/Transfers";
 import Analyst from "./pages/Analyst";
@@ -269,7 +269,7 @@ export default function App() {
   }, [session, settings.venue]);
 
   // The crypto plan applies to setups made by older versions. Paper stays paper.
-  useEffect(() => { if (isDesktop()) adoptCryptoFocus(); }, []);
+  useEffect(() => { if (isDesktop()) { adoptCryptoFocus(); adoptParking(); } }, []);
 
   // Real trading was left on: keep trying to reconnect, quietly, until a person is needed.
   useEffect(() => {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { trendBuys, trendOf, trendSells, trendWords } from "../src/lib/quant/trend";
+import { spyShare, trendBuys, trendOf, trendSells, trendWords } from "../src/lib/quant/trend";
 import { readCandles } from "../src/lib/market/trendFeed";
 import { evaluateRules, verdictOf, type GateContext, type OrderIntent } from "../src/lib/gate/gate";
 import { DEFAULT_POLICY, focusPolicy } from "../src/lib/gate/policy";
@@ -59,6 +59,29 @@ describe("the gate on crypto orders", () => {
     expect(verdict(test(1.5), ctx({ killSwitch: true }))).toBe("NO-GO");
     expect(verdict(test(1.5), ctx({ brokerReview: { alerts: ["x"], ok: false } }))).toBe("HOLD");
     expect(verdict(test(1.5), ctx({ brokerQuote: null }))).toBe("HOLD");
+  });
+});
+
+describe("money waiting for Bitcoin", () => {
+  const p = focusPolicy(DEFAULT_POLICY, 10);
+  const at = (last: number) => trendOf(bars((ago) => (ago === 0 ? last : 100)), now);
+  it("waits in SPY only while Bitcoin is neither held nor a buy", () => {
+    expect(spyShare(p, at(80), false)).toBeCloseTo(0.95);
+    expect(spyShare(p, at(101), false)).toBeCloseTo(0.95);
+    expect(spyShare(p, at(110), false)).toBe(0.25);
+    expect(spyShare(p, at(99), true)).toBe(0.25);
+  });
+  it("buys nothing extra when the trend is unknown or the switch is off", () => {
+    expect(spyShare(p, null, false)).toBe(0.25);
+    expect(spyShare({ ...p, parkIdle: false }, at(80), false)).toBe(0.25);
+  });
+  it("lets the gate pass the larger SPY buy only then", () => {
+    const i: OrderIntent = { id: "s", createdAt: now, origin: "core", venue: "robinhood", instrument: "equity", symbol: "SPY", side: "buy", quantity: 6.9 / 730, orderType: "market", limitPrice: null, estPrice: 730 };
+    const c = (trend: any) => ({ policy: p, killSwitch: false, equity: 9.92, dayStartEquity: 9.92, tradesToday: 1, openPositions: 1, heldQuantity: 0.003397, currentPositionValue: 2.48, quote: { price: 730, asOf: now, readAt: now, source: "a" }, brokerQuote: { price: 730, source: "b" }, sessionOpen: true, signal: { composite: 0, stance: "NEUTRAL", vol20: 0.15 }, liquidity: { participation: 1e-9 }, contract: null, brokerReview: { alerts: [], ok: true }, feedHalt: null, trend } as any);
+    const bad = (t: any) => evaluateRules(i, c(t), now).filter((r) => r.result === "NO-GO").map((r) => r.label);
+    expect(bad(at(80))).toEqual([]);
+    expect(bad(at(110)).length).toBeGreaterThan(0);
+    expect(bad(null).length).toBeGreaterThan(0);
   });
 });
 
