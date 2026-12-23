@@ -327,10 +327,27 @@ fn read_saved() -> Result<Saved, String> {
     Ok(all.into_iter().filter(|(k, _)| SECRETS.contains(&k.as_str())).collect())
 }
 
+/// Remove the other version's copy. The keyring library reads an item before
+/// deleting it, and macOS answers that with a password prompt. Apple's own tool
+/// deletes without reading.
+fn forget(name: &str) -> Result<(), String> {
+    if !cfg!(target_os = "macos") {
+        return secret_delete(name.into());
+    }
+    let mut c = Command::new("/usr/bin/security")
+        .args(["delete-generic-password", "-s", crate::KEYRING_SERVICE, "-a", name])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    wait(&mut c, Duration::from_secs(15)).map(|_| ()) // fails when there was nothing to delete
+}
+
 /// Save the sign-ins again as this program, so macOS lets it read them without asking.
 fn adopt(saved: &Saved) -> Result<(), String> {
     for (name, value) in saved {
-        secret_delete(name.clone())?;
+        forget(name)?;
         secret_set(name.clone(), value.clone())?;
         if secret_get(name.clone())?.as_ref() != Some(value) {
             return Err(format!("{name} was not saved"));

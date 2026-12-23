@@ -24,7 +24,7 @@ ditto "$bundle" "$work/staged/NOSHTOCK.app"
 codesign --force --deep --sign - "$work/staged/NOSHTOCK.app"
 old_hash=$(shasum -a 256 "$exe" | cut -d' ' -f1)
 plan
-finish
+finish || { cat "$work/failed.json"; exit 1; }
 [[ $(shasum -a 256 "$exe" | cut -d' ' -f1) != "$old_hash" ]]
 [[ $(cat "$work/loaded.json") == "\"$version\"" ]]
 [[ -d "$work/previous.app" && ! -e "$work/failed.json" ]]
