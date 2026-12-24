@@ -91,7 +91,7 @@ pub fn grade(kind: &str, bets: &[Bet]) -> Grade {
     let due: f64 = mine.iter().filter(|b| per_dollar(b).is_some()).map(|b| 1.0 - b.price).sum();
     let known = tested(kind);
     // What a large test found takes more than a good week to overturn.
-    let (enough, bar) = if known.is_empty() { (6.0, 1.3) } else { (20.0, 2.5) };
+    let (enough, bar): (f64, f64) = if known.is_empty() { (6.0, 1.3) } else { (20.0, 2.5) };
     let (stage, why) = if real.len() >= 6 && real_avg + real_se < 0.0 {
         ("stopped", format!("real bets lost {:.0}% on average over {}", -real_avg * 100.0, real.len()))
     } else if real_pnl <= -MOST_LOST {

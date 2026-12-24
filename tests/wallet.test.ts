@@ -4,7 +4,7 @@ import type { Bet, Grade } from "../src/lib/events";
 const memory = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => memory.get(k) ?? null, setItem: (k: string, v: string) => memory.set(k, v), removeItem: (k: string) => memory.delete(k) });
 vi.stubGlobal("window", { dispatchEvent: () => true, addEventListener: () => undefined, removeEventListener: () => undefined });
-const kalshi = { cash: 6.4, open: 3.6, total: 10, bets: [] as Bet[] };
+const kalshi = { cash: 6.4, open: 3.6, owed: 0, total: 10, bets: [] as Bet[] };
 let down = false;
 vi.mock("../src/lib/events", async (real) => ({
   ...(await real<typeof import("../src/lib/events")>()),

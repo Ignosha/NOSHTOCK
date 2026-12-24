@@ -125,10 +125,20 @@ impl Engine {
         *write(&self.perps) = p;
     }
     pub fn cash(&self) -> Option<crate::feeds::kalshi::Cash> {
-        read(&self.cash).as_ref().filter(|c| now_ms() - c.0 <= 3_000).map(|c| c.1.clone())
+        self.last_cash(15_000)
     }
+    /// The last reading, if it is no older than this.
+    pub fn last_cash(&self, age: i64) -> Option<crate::feeds::kalshi::Cash> {
+        read(&self.cash).as_ref().filter(|c| now_ms() - c.0 <= age).map(|c| c.1.clone())
+    }
+    /// `None` marks the last reading as out of date without forgetting it.
     pub fn set_cash(&self, c: Option<crate::feeds::kalshi::Cash>) {
-        *write(&self.cash) = c.map(|c| (now_ms(), c));
+        let mut held = write(&self.cash);
+        match (c, held.as_mut()) {
+            (Some(c), _) => *held = Some((now_ms(), c)),
+            (None, Some(old)) => old.0 = old.0.min(now_ms() - 15_001),
+            (None, None) => {}
+        }
     }
     pub fn note(&self, what: &'static str, text: impl Into<String>) {
         write(&self.notes).insert(what, text.into());

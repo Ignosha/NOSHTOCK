@@ -249,7 +249,7 @@ export default function Home({ go }: { go: Nav }) {
                 <div className="row num" style={{ gap: 18, flexWrap: "wrap", marginTop: 8 }}>
                   <span>Robinhood {fmt.usd(acct.data?.equity ?? null)}</span>
                   <span>Kalshi {fmt.usd(kalshi.total)}</span>
-                  <span className="faint">{fmt.usd(kalshi.cash)} cash, {kalshi.bets.length} open bet{kalshi.bets.length === 1 ? "" : "s"} at cost {fmt.usd(kalshi.open)}</span>
+                  <span className="faint">{fmt.usd(kalshi.cash)} cash, {kalshi.bets.length} open bet{kalshi.bets.length === 1 ? "" : "s"} at cost {fmt.usd(kalshi.open)}{kalshi.owed > 0 ? `, ${fmt.usd(kalshi.owed)} won and not paid out yet` : ""}</span>
                 </div>
               )}
               {!kalshi && venue === "robinhood" && whole.data?.why && <div className="faint">Kalshi is not included: {whole.data.why}</div>}

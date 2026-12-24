@@ -339,6 +339,42 @@ fn read_order(v: &Value) -> Option<OrderState> {
     Some(OrderState { filled: filled.floor() as u32, open: o["status"].as_str()? == "resting" })
 }
 
+/// Our own order by the id we gave it, for when Kalshi's reply was lost.
+/// `Ok(None)`: Kalshi has no such order, so it never arrived.
+pub async fn find_order(keys: &Keys, ticker: &str, client_id: &str) -> Result<Option<(String, OrderState)>, String> {
+    if !valid(ticker) {
+        return Err("Invalid contract".into());
+    }
+    let mut cursor = String::new();
+    for _ in 0..10 {
+        let v = call(keys, Method::GET, &format!("/portfolio/orders?ticker={ticker}&limit=200{}{cursor}", if cursor.is_empty() { "" } else { "&cursor=" }), None).await?;
+        let page = v["orders"].as_array().ok_or("Kalshi orders not readable")?;
+        if let Some(found) = pick_order(page, client_id)? {
+            return Ok(Some(found));
+        }
+        cursor = v["cursor"].as_str().unwrap_or("").to_string();
+        if cursor.is_empty() {
+            return Ok(None);
+        }
+    }
+    Err("too many orders to search".into())
+}
+
+fn pick_order(page: &[Value], client_id: &str) -> Result<Option<(String, OrderState)>, String> {
+    let Some(o) = page.iter().find(|o| o["client_order_id"] == client_id) else { return Ok(None) };
+    let id = o["order_id"].as_str().filter(|x| valid(x)).ok_or("Kalshi order not readable")?;
+    Ok(Some((id.to_string(), read_order(o).ok_or("Kalshi order not readable")?)))
+}
+
+/// Whether a decided contract has been paid out yet. Asked again every 2 minutes.
+pub async fn paid(db_path: &Path, ticker: &str) -> Result<bool, String> {
+    if !valid(ticker) {
+        return Err("Invalid contract".into());
+    }
+    let v = get(db_path, &format!("{HOST}{ROOT}/markets/{ticker}"), 120).await?;
+    Ok(matches!(v["market"]["status"].as_str(), Some("finalized" | "settled")))
+}
+
 pub async fn order(keys: &Keys, id: &str) -> Result<OrderState, String> {
     if !valid(id) {
         return Err("Invalid order id".into());
@@ -370,6 +406,15 @@ mod tests {
         let m = |v| read_market(&v).unwrap().shard;
         assert_eq!(m(json!({"ticker": "KXBTC15M-X", "exchange_index": 0})), 0);
         assert_eq!((m(json!({"ticker": "KXBTC15M-X"})), m(json!({"ticker": "KXHIGHNY-X"}))), (2, 0));
+    }
+
+    #[test]
+    fn finds_an_order_whose_reply_was_lost() {
+        let page = [json!({"client_order_id": "other", "order_id": "a", "status": "resting", "fill_count_fp": "0.00"}), json!({"client_order_id": "mine", "order_id": "b", "status": "canceled", "fill_count_fp": "2.00"})];
+        let (id, o) = pick_order(&page, "mine").unwrap().unwrap();
+        assert_eq!((id.as_str(), o.filled, o.open), ("b", 2, false));
+        assert!(pick_order(&page, "gone").unwrap().is_none());
+        assert!(pick_order(&[json!({"client_order_id": "mine"})], "mine").is_err());
     }
 
     #[test]

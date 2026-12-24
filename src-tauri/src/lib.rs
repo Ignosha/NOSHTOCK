@@ -573,8 +573,7 @@ async fn events_propose(app: AppHandle, ticker: String, probability: f64, reason
 #[tauri::command]
 async fn kalshi_wallet(app: AppHandle) -> Result<events::Wallet, String> {
     let keys = engine::engine().keys().ok_or("Kalshi is not connected.")?;
-    let cash = feeds::kalshi::balance(&keys).await?;
-    events::wallet(&db_path(&app)?, cash)
+    events::wallet(&db_path(&app)?, &keys).await
 }
 
 #[tauri::command]

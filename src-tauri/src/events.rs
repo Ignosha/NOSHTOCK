@@ -44,14 +44,23 @@ pub struct Wallet {
     pub cash: f64,
     /// Open contracts at what they cost. Their worth is only known at settlement.
     pub open: f64,
+    /// Won, but not paid out yet.
+    pub owed: f64,
     pub total: f64,
     pub bets: Vec<Bet>,
 }
 
-pub fn wallet(path: &Path, cash: f64) -> Result<Wallet, String> {
-    let bets: Vec<Bet> = all(path)?.into_iter().filter(|b| b.live && b.won.is_none() && b.filled > 0 && active(b)).collect();
-    let open = bets.iter().map(|b| f64::from(b.filled) * b.price).sum();
-    Ok(Wallet { cash, open, total: cash + open, bets })
+pub async fn wallet(path: &Path, keys: &kalshi::Keys) -> Result<Wallet, String> {
+    let cash = cash_now(keys).await?.total;
+    let (won, open): (Vec<Bet>, Vec<Bet>) = all(path)?.into_iter().filter(|b| b.live && b.filled > 0 && (b.won.is_none() && active(b) || b.won == Some(true) && b.resolved_at.is_some_and(|t| now() - t < 3 * 86_400))).partition(|b| b.won.is_some());
+    let mut owed = 0.0;
+    for b in &won {
+        if !kalshi::paid(path, &b.ticker).await? {
+            owed += f64::from(b.filled);
+        }
+    }
+    let at_cost: f64 = open.iter().map(|b| f64::from(b.filled) * b.price).sum();
+    Ok(Wallet { cash, open: at_cost, owed, total: cash + at_cost + owed, bets: open })
 }
 
 #[derive(Serialize, Default)]
@@ -151,9 +160,26 @@ fn record_fill(d: &Desk<'_>, b: &Bet) {
 
 /// Bring open bets up to date. `quick` looks only at resting orders.
 pub async fn settle(d: &Desk<'_>, r: &mut Report, quick: bool) -> Result<(), String> {
-    let open = all(d.db)?.into_iter().filter(|b| b.won.is_none() && b.state != "closed" && (!quick || b.state == "resting"));
+    let open = all(d.db)?.into_iter().filter(|b| b.won.is_none() && b.state != "closed" && (!quick || matches!(b.state.as_str(), "resting" | "unknown")));
     for mut b in open.collect::<Vec<_>>() {
         let mut changed = false;
+        // The app closed, or the line dropped, before Kalshi's reply came. Until this
+        // is settled no other real bet may be placed.
+        if let (true, "unknown" | "sending", None, Some(keys)) = (b.live && now() - b.placed_at > 60, b.state.as_str(), &b.order_id, &d.keys) {
+            match kalshi::find_order(keys, &b.ticker, &b.id).await {
+                Ok(Some((id, o))) => {
+                    (b.order_id, b.filled) = (Some(id), o.filled);
+                    b.state = if o.open { "resting" } else if o.filled > 0 { "filled" } else { "cancelled" }.into();
+                    record_fill(d, &b);
+                    changed = true;
+                }
+                Ok(None) => {
+                    b.state = "cancelled".into();
+                    changed = true;
+                }
+                Err(e) => r.log.push(format!("{}: {e}", b.ticker)),
+            }
+        }
         if let (true, "resting", Some(keys), Some(id)) = (b.live, b.state.as_str(), &d.keys, b.order_id.clone()) {
             let mut read = kalshi::order(keys, &id).await;
             if read.as_ref().is_ok_and(|o| o.open) && now() - b.placed_at > rest_secs(&b.kind) {
@@ -278,12 +304,23 @@ pub async fn funds(d: &Desk<'_>, bets: &[Bet]) -> Result<(f64, f64), String> {
 }
 
 async fn pots(d: &Desk<'_>) -> Result<kalshi::Cash, String> {
+    cash_now(d.keys.as_ref().ok_or("Kalshi is not connected")?).await
+}
+
+/// Kalshi answers this once a second at most. If it refuses, a reading from the
+/// last few minutes will do: an order beyond the real cash is simply turned down.
+pub async fn cash_now(keys: &kalshi::Keys) -> Result<kalshi::Cash, String> {
     if let Some(known) = engine::engine().cash() {
         return Ok(known);
     }
-    let read = kalshi::cash(d.keys.as_ref().ok_or("Kalshi is not connected")?).await?;
-    engine::engine().set_cash(Some(read.clone()));
-    Ok(read)
+    match kalshi::cash(keys).await {
+        Ok(read) => {
+            engine::engine().set_cash(Some(read.clone()));
+            Ok(read)
+        }
+        Err(e) if e.contains("HTTP 429") => engine::engine().last_cash(300_000).ok_or(e),
+        Err(e) => Err(e),
+    }
 }
 
 /// How much to move, and from which pot, so this one holds `need`. A few bets'

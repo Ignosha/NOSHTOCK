@@ -75,6 +75,8 @@ let lastMemo = "";
 let testing = false;
 let closing = false; // the app is about to restart for an update
 let cryptoNote = "";
+/** The app's own core reports errors as plain text. */
+const why = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((f) => f());
 
@@ -177,7 +179,7 @@ function resize(acct: AccountView) {
 
 async function renew(acct?: AccountView | null) {
   const list = robinhood.state === "connected" ? await tradablePairs().catch(() => undefined) : undefined;
-  await syncEngine(timer != null, acct, list).catch((e) => say("warn", `Engine: ${(e as Error).message}`));
+  await syncEngine(timer != null, acct, list).catch((e) => say("warn", `Engine: ${why(e)}`));
 }
 
 /** Sell a breakout when its stop or target says so. `price` must be live. */
@@ -221,7 +223,7 @@ async function watchBreakouts() {
       if (pos) await checkBreakout(pos, prices[s.replace(/-USD$/, "")], scope);
     }
   } catch (e) {
-    say("warn", `Breakout exits: ${(e as Error).message}`);
+    say("warn", `Breakout exits: ${why(e)}`);
   } finally {
     fast = false;
   }
@@ -243,7 +245,7 @@ async function buyBreakout(sig: { coin: string; price: number; z: number; atr5: 
     const item = await send({ ...intentBase(symbol), origin: "breakout", instrument: "crypto", side: "buy", quantity: Math.floor((dollars / sig.price) * 1e8) / 1e8, orderType: "market", limitPrice: null, estPrice: sig.price, thesis: `Volume breakout: ${sig.z.toFixed(1)} sigma above normal, buyers in control, price above its five-minute range.` }, null, null);
     if (item.status === "sent") marks.patch(store.accountScope(store.settings()), symbol, { atr5: sig.atr5, entry: sig.price });
   } catch (e) {
-    say("warn", `Breakout ${sig.coin}: ${(e as Error).message}`);
+    say("warn", `Breakout ${sig.coin}: ${why(e)}`);
   } finally {
     entering = false;
   }
@@ -313,7 +315,7 @@ async function sellWhatIsDue(policy: Policy) {
         thesis: `Exit rule: ${why}.`,
       }, null, null);
     } catch (e) {
-      say("warn", `Exit check ${pos.symbol}: ${(e as Error).message}`);
+      say("warn", `Exit check ${pos.symbol}: ${why(e)}`);
     }
   }
   return acct;
@@ -468,7 +470,7 @@ function ensureSweep() {
   const stale = !st.lastPassCompletedAt || Date.now() - st.lastPassCompletedAt > 12 * 3600_000;
   if (stale && !st.running) {
     say("info", "Scanning the whole market in the background (10 to 60 minutes).");
-    sweep.start(s.secContact, { etfs: s.sweepEtfs }).catch((e) => say("warn", `Market scan: ${(e as Error).message}`));
+    sweep.start(s.secContact, { etfs: s.sweepEtfs }).catch((e) => say("warn", `Market scan: ${why(e)}`));
   }
 }
 
@@ -608,7 +610,7 @@ async function rulesCycle(symbols: string[], acct: AccountView, policy: Policy, 
         if (cash != null) cash = Math.max(0, cash - quantity * q.price);
       }
     } catch (e) {
-      say("warn", `${symbol}: ${(e as Error).message}`);
+      say("warn", `${symbol}: ${why(e)}`);
     }
   }
 }
@@ -622,7 +624,7 @@ async function reviewed(pr: Proposal, dossier: Parameters<typeof forAnalyst>[0] 
     say("info", `Second opinion on ${pr.symbol}: ${r.verdict} (${r.conviction}). ${r.reason}`);
     return applyReview(pr, r);
   } catch (e) {
-    say("warn", `No second opinion on ${pr.symbol}: ${(e as Error).message}`);
+    say("warn", `No second opinion on ${pr.symbol}: ${why(e)}`);
     return pr;
   }
 }
@@ -712,7 +714,7 @@ async function guardPass(): Promise<void> {
   if (store.killSwitch() || exiting || testing) return;
   if (busy) {
     // Research can take minutes. Selling never waits for it.
-    await exitsPass(store.policy()).catch((e) => say("warn", `Exits: ${(e as Error).message}`));
+    await exitsPass(store.policy()).catch((e) => say("warn", `Exits: ${why(e)}`));
     return;
   }
   busy = true;
@@ -720,7 +722,7 @@ async function guardPass(): Promise<void> {
     const policy = store.policy();
     await newsBuyPass(await exitsPass(policy), policy);
   } catch (e) {
-    say("warn", `Guard: ${(e as Error).message}`);
+    say("warn", `Guard: ${why(e)}`);
   } finally {
     busy = false;
     emit();
@@ -744,7 +746,7 @@ export async function runCycle(): Promise<void> {
     if (acct.equity != null) store.addSnapshot(acct.equity, acct.venue);
     if (policy.corePct > 0 || policy.moonshotPct > 0 || policy.cryptoPct > 0 || policy.events) {
       for (const pass of [corePass, moonshotPass, cryptoPass, eventsPass]) {
-        await pass(acct, policy).catch((e) => say("warn", `Growth plan: ${(e as Error).message}`));
+        await pass(acct, policy).catch((e) => say("warn", `Growth plan: ${why(e)}`));
         acct = await readAccount();
       }
     }
@@ -764,7 +766,7 @@ export async function runCycle(): Promise<void> {
       } catch (e) {
         // Never run a second analyst over a cycle that already proposed something.
         if (!(s.localHelper || s.rulesBackup) || queue.length !== before) throw e;
-        say("warn", `Claude is unavailable (${(e as Error).message}). The free AI is taking this cycle.`);
+        say("warn", `Claude is unavailable (${why(e)}). The free AI is taking this cycle.`);
         s = { ...s, engine: "local" };
       }
     }
@@ -791,17 +793,17 @@ export async function runCycle(): Promise<void> {
     try {
       brief = memoryBrief(await loadMemory());
     } catch (e) {
-      brief = `Track record: unfilled (${(e as Error).message}).`;
+      brief = `Track record: unfilled (${why(e)}).`;
     }
     const { research } = await import("./analyst");
     const told = `${policySummary(policy)}\n\n${brief}`;
     const res = await research(dossiers.map(forAnalyst), told, s).catch((e) => {
       if (!s.localHelper || s.engine === "local") throw e;
-      say("warn", `Claude is unavailable (${(e as Error).message}). The free AI is taking this cycle.`);
+      say("warn", `Claude is unavailable (${why(e)}). The free AI is taking this cycle.`);
       return research(dossiers.map(forAnalyst), told, { ...s, engine: "local" });
     }).catch((e) => {
       if (!s.rulesBackup) throw e;
-      say("warn", `No AI answered (${(e as Error).message}). The free rules are taking this cycle.`);
+      say("warn", `No AI answered (${why(e)}). The free rules are taking this cycle.`);
       return null;
     });
     if (!res) {
@@ -821,11 +823,11 @@ export async function runCycle(): Promise<void> {
         const prepared = await prepare(built.intent);
         await act({ id: built.intent.id, createdAt: Date.now(), proposal: pr, prepared, status: "pending", note: "", stop: built.stop, target: built.target });
       } catch (e) {
-        say("warn", `${pr.symbol}: ${(e as Error).message}`);
+        say("warn", `${pr.symbol}: ${why(e)}`);
       }
     }
   } catch (e) {
-    say("error", (e as Error).message);
+    say("error", why(e));
   } finally {
     busy = false;
     emit();
@@ -889,12 +891,12 @@ let nextWhole = 0;
 function beat() {
   if (!timer) return;
   void watchBreakouts();
-  void phonePass().catch((e) => say("warn", (e as Error).message));
+  void phonePass().catch((e) => say("warn", why(e)));
   const now = Date.now();
   // On its own clock: a cycle every 5 minutes would otherwise always go first.
   if (now >= nextWhole) {
     nextWhole = now + 5 * 60_000;
-    void wholeAccount().catch((e) => say("warn", `Whole account: ${(e as Error).message}`)).then(dailyReport).catch((e) => say("warn", `Daily report: ${(e as Error).message}`));
+    void wholeAccount().catch((e) => say("warn", `Whole account: ${why(e)}`)).then(dailyReport).catch((e) => say("warn", `Daily report: ${why(e)}`));
     ensureSweep();
     void smallPass().catch(() => undefined); // Paper only; a missed reading is tried again in 5 minutes.
   }
@@ -991,7 +993,7 @@ export const autopilot = {
     emit();
     if (!no) {
       const what = `${t.side === "buy" ? "Buy" : "Sell"} $${(quantity * q.price).toFixed(2)} of ${t.symbol}`;
-      await tellPhone(`${what}?`, `${t.reason}\nRisk rules: ${d.verdict}. It lapses in 24 hours.`, [{ label: "Approve", says: `approve ${item.id}` }, { label: "Reject", says: `reject ${item.id}` }]).catch((e) => say("warn", (e as Error).message));
+      await tellPhone(`${what}?`, `${t.reason}\nRisk rules: ${d.verdict}. It lapses in 24 hours.`, [{ label: "Approve", says: `approve ${item.id}` }, { label: "Reject", says: `reject ${item.id}` }]).catch((e) => say("warn", why(e)));
     }
     return item;
   },
