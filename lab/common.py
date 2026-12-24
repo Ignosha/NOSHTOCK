@@ -24,8 +24,9 @@ async def settled(net, x, series, lo, hi):
         out += v["markets"]; cur = v.get("cursor") or ""
         if not cur: return out
 def ts(s):
-    from datetime import datetime
-    return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+    import calendar, time as T
+    a, _, b = s.rstrip("Z").partition(".")
+    return calendar.timegm(T.strptime(a[:19], "%Y-%m-%dT%H:%M:%S")) + (float("0."+b) if b.isdigit() else 0)
 def cdf(z): return .5*(1+math.erf(z/math.sqrt(2)))
 def f(v):
     try: return float(v)
