@@ -1,0 +1,16 @@
+name: Kalshi lab
+on: { push: { branches: ["claude/kalshi-lab"] } }
+permissions: { contents: read }
+jobs:
+  crypto:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -q aiohttp numpy && cd lab && python3 -u crypto.py
+  weather:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -q aiohttp numpy tzdata && cd lab && python3 -u weather.py
