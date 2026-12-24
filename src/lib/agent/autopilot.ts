@@ -99,7 +99,7 @@ export function policySummary(p: Policy): string {
     `options ${p.allowOptions ? `enabled (long only, DTE ≥ ${p.minDte}, OI ≥ ${p.minOpenInterest})` : "disabled"}`,
     `arbitrage, lag, tail, spread and incentive orders on Kalshi are run by the engine, not by you`,
     `event contracts ${p.events ? (p.eventsLive ? "on, live when Autopilot is live" : "on, paper only") : "off"}`,
-    `crypto ${(p.cryptoPct * 100).toFixed(0)}% in Bitcoin above its 100-day average is run by the desk, not by you`,
+    `crypto ${(p.cryptoPct * 100).toFixed(0)}% in Bitcoin while its trend is up is run by the desk, not by you`,
     `growth core ${(p.corePct * 100).toFixed(0)}% in SPY and moonshots up to ${(p.moonshotPct * 100).toFixed(0)}% are run by the desk, not by you`,
     `short selling ${p.allowShort ? "allowed" : "disabled"}`,
   ].join("\n");
@@ -378,9 +378,9 @@ async function cryptoPass(acct: AccountView, policy: Policy) {
     return;
   }
   const held = holdsBitcoin(acct);
-  cryptoNote = trendWords(t, held, spyShare(policy, t, held) > policy.corePct);
+  cryptoNote = trendWords(t, held, spyShare(policy, t, held) > policy.corePct, policy.earlyBitcoin);
   say("info", `Crypto: ${cryptoNote}`);
-  if (held || !trendBuys(t) || justSent("buy", TREND_COIN)) return;
+  if (held || !trendBuys(t, policy.earlyBitcoin) || justSent("buy", TREND_COIN)) return;
   const q = await getQuote(TREND_COIN);
   const dollars = Math.min(acct.equity * policy.cryptoPct, store.policy().maxOrderNotional, (spendable(acct) ?? 0) * 0.97) * 0.98;
   if (policy.parkIdle && (await unpark(acct, policy, dollars))) return;
@@ -397,9 +397,10 @@ const units = (p: { instrument: string; quantity: number }) => (p.instrument ===
 async function sellTrend(pos: AccountView["positions"][number]) {
   const t = await readTrend();
   if (!t) throw new Error("daily prices could not be read, so the trend was not checked");
-  if (!trendSells(t)) return;
+  const early = store.policy().earlyBitcoin;
+  if (!trendSells(t, early)) return;
   const q = await getQuote(pos.symbol);
-  await send({ ...intentBase(pos.symbol), origin: "exit-rule", instrument: "crypto", side: "sell", quantity: units(pos), orderType: "market", limitPrice: null, estPrice: q.price, thesis: `Trend ended. ${trendWords(t, true)}` }, null, null);
+  await send({ ...intentBase(pos.symbol), origin: "exit-rule", instrument: "crypto", side: "sell", quantity: units(pos), orderType: "market", limitPrice: null, estPrice: q.price, thesis: `Trend ended. ${trendWords(t, true, false, early)}` }, null, null);
 }
 
 const TEST_USD = 1.5;

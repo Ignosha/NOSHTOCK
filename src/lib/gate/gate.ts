@@ -13,7 +13,7 @@ import type { Signal } from "../quant/signals";
 import type { OptionContract } from "../market/cboe";
 import { daysToExpiry } from "../market/cboe";
 import { MIN_FRACTIONAL_ORDER_USD } from "../quant/fit";
-import { TREND_COIN, TREND_DAYS, spyShare, trendBuys, type Trend } from "../quant/trend";
+import { EARLY_DAYS, TREND_COIN, TREND_DAYS, spyShare, trendBuys, type Trend } from "../quant/trend";
 import { CORE_SYMBOL } from "../agent/sleeves";
 import { canonical, sha256Hex, type Policy, policyHash } from "./policy";
 
@@ -186,8 +186,8 @@ export function evaluateRules(intent: OrderIntent, ctx: GateContext, now = Date.
     r.push(rule("sleeve", "Growth core", sym, "core only", "NO-GO", "SPY is held by the growth core."));
   }
   if (opening && trend) {
-    const ok = sym === TREND_COIN && trendBuys(ctx.trend ?? null);
-    r.push(rule("trend", `${TREND_DAYS}-day trend`, ctx.trend ? pct(ctx.trend.gap) : "unfilled", "> 3% above", ok ? "GO" : "NO-GO", ok ? "Bitcoin's last daily close is above its trend." : "Bitcoin is only bought after a daily close above its trend."));
+    const ok = sym === TREND_COIN && trendBuys(ctx.trend ?? null, p.earlyBitcoin);
+    r.push(rule("trend", p.earlyBitcoin ? `${EARLY_DAYS}- or ${TREND_DAYS}-day trend` : `${TREND_DAYS}-day trend`, ctx.trend ? pct(p.earlyBitcoin ? ctx.trend.close / ctx.trend.fast - 1 : ctx.trend.gap) : "unfilled", "> 3% above", ok ? "GO" : "NO-GO", ok ? "Bitcoin's last daily close is above its trend." : "Bitcoin is only bought after a daily close above its trend."));
   }
   if (opening && test)
     r.push(rule("test", "Connection test", usd(notional), `≤ ${usd(TEST_LIMIT_USD)} of ${TREND_COIN}`, sym === TREND_COIN && notional <= TEST_LIMIT_USD ? "GO" : "NO-GO", "A tiny order the person asked for, sold again straight away. No strategy is involved."));

@@ -46,6 +46,7 @@ export interface Policy {
   corePct: number; // of equity held in SPY through ups and downs; 0 = off
   moonshotPct: number; // most of equity in one high-risk stock; 0 = off
   cryptoPct: number; // of equity in Bitcoin while its trend is up; 0 = off
+  earlyBitcoin: boolean; // also buy Bitcoin above a rising 20-day average, not only above the 100-day
   cryptoFocus: boolean; // crypto first: no moonshots, news buys or stock research
   parkIdle: boolean; // Bitcoin's share waits in SPY, not cash, while its trend is down
   cryptoBreakouts: boolean; // buy five-minute volume jumps; fees made these lose in testing
@@ -97,6 +98,7 @@ export const DEFAULT_POLICY: Policy = {
   corePct: 0,
   moonshotPct: 0,
   cryptoPct: 0,
+  earlyBitcoin: true,
   cryptoFocus: false,
   parkIdle: false,
   cryptoBreakouts: false,
