@@ -22,14 +22,18 @@ pub struct Rule {
     pub min_p: f64,
     pub max_ask: f64,
     pub edge: f64,
+    /// Tested on the 15-minute contracts only, so used only there.
+    pub quarter: bool,
 }
+/// Measured on 2.8 million real trades in 5,296 settled 15-minute contracts,
+/// Dec 9 to 22, 2026. A big gap late on means the market knows better; a small
+/// one on the likely side with half the time left was underpriced.
 pub const RULES: [Rule; 3] = [
-    Rule { kind: "lag", from: 60, until: 180, min_p: 0.88, max_ask: 0.75, edge: 0.10 },
-    // Wider nets, on paper until they prove themselves.
-    Rule { kind: "lag-wide", from: 60, until: 180, min_p: 0.80, max_ask: 0.90, edge: 0.05 },
-    Rule { kind: "lag-early", from: 180, until: 420, min_p: 0.80, max_ask: 0.85, edge: 0.08 },
+    Rule { kind: "lag", from: 60, until: 180, min_p: 0.88, max_ask: 0.75, edge: 0.10, quarter: false },
+    Rule { kind: "lag-fav", from: 420, until: 840, min_p: 0.88, max_ask: 0.90, edge: 0.02, quarter: true },
+    Rule { kind: "lag-sure", from: 420, until: 840, min_p: 0.95, max_ask: 0.97, edge: 0.02, quarter: true },
 ];
-const EARLIEST: i64 = 420;
+const EARLIEST: i64 = 840;
 /// Typical gap between one exchange and the index: 3 basis points.
 const INDEX_GAP: f64 = 3e-4;
 
@@ -104,8 +108,11 @@ pub fn look(a: &Armed, l: &Live, at_ms: i64) -> Vec<Shot> {
         }
         let Some((spot, variance)) = reading(l, w.coin, at_ms) else { continue };
         let Some(raw) = yes_chance(&m, spot, variance, secs) else { continue };
-        for rule in RULES.iter().filter(|r| (r.from..r.until).contains(&secs)) {
-            if let Some((yes, p, ask)) = choose(&m, gate::calibrate(raw, a.trust), a.hurdle, rule) {
+        let quarter = m.ticker.split('-').next().is_some_and(|s| s.ends_with("15M"));
+        for rule in RULES.iter().filter(|r| (r.from..r.until).contains(&secs) && (quarter || !r.quarter)) {
+            // The tested rules used the plain estimate, which was right as often as it said.
+            let chance = if rule.quarter { raw } else { gate::calibrate(raw, a.trust) };
+            if let Some((yes, p, ask)) = choose(&m, chance, a.hurdle, rule) {
                 out.push(Shot { kind: rule.kind, market: m.clone(), yes, p_raw: if yes { raw } else { 1.0 - raw }, p, ask, secs });
             }
         }
@@ -285,6 +292,13 @@ mod tests {
         assert!(look(&a, &l, at).is_empty());
         a.contracts[0].read_ms = at + 6_000;
         assert!(look(&a, &l, at + 6_000).is_empty()); // feeds gone quiet
+        // Early on, only the likely side of a 15-minute contract.
+        let c = &mut a.contracts[0];
+        (c.read_ms, c.market.close, c.market.yes_bid, c.market.yes_ask) = (at, at / 1000 + 600, Some(0.84), Some(0.85));
+        let kinds = |a: &Armed| look(a, &l, at).iter().map(|s| s.kind).collect::<Vec<_>>();
+        assert!(kinds(&a).contains(&"lag-fav"));
+        a.contracts[0].market.ticker = "KXBTCD-X".into();
+        assert!(kinds(&a).is_empty());
     }
 
     #[test]

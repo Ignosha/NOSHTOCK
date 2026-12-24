@@ -231,7 +231,7 @@ pub fn refuse(bets: &[Bet], m: &kalshi::Market, kind: &str, live: bool, held: &[
     let most = match kind {
         "forecast" => MAX_OPEN,
         "tail" => 3,
-        "lag" | "lag-wide" | "lag-early" => 3,
+        k if k.starts_with("lag") => 3,
         "farm" => 1,
         _ => usize::MAX,
     };

@@ -8,7 +8,7 @@ import { smallRecord, type SmallRecord } from "./smallPaper";
 
 const usd = (x: number) => `${x < 0 ? "-" : ""}$${Math.abs(x).toFixed(2)}`;
 export const NAMES: Record<string, string> = {
-  lag: "Crypto, last 3 minutes", "lag-wide": "Crypto, wider net", "lag-early": "Crypto, earlier", forecast: "Weather", tail: "Weather long shots", maker: "Posting offers", arb: "Sure-thing pairs",
+  lag: "Crypto, last 3 minutes", "lag-fav": "Crypto favorites, 7 to 14 minutes left", "lag-sure": "Crypto near-certain, 7 to 14 minutes left", forecast: "Weather", tail: "Weather long shots", maker: "Posting offers", arb: "Sure-thing pairs",
 };
 const STAGE: Record<Grade["stage"], string> = { trial: "small real bets", proven: "proven, real money", paper: "paper only", stopped: "stopped" };
 

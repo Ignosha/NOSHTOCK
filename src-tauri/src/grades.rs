@@ -22,7 +22,17 @@ use crate::db::Bet;
 use serde::Serialize;
 
 /// Strategies whose rule made money on settled markets. Others start on paper.
-pub const TRIAL: [&str; 3] = ["lag", "maker", "arb"];
+pub const TRIAL: [&str; 1] = ["arb"];
+
+/// What the tests on settled markets said about the ones that stay on paper.
+fn tested(kind: &str) -> &'static str {
+    match kind {
+        "lag" => "lost 30% a bet when tested on two weeks of real trades",
+        "forecast" | "tail" => "lost 12% a bet when tested on 90 days of settled markets",
+        "maker" => "its fair price comes from the weather estimate, which tested worse than the market",
+        _ => "",
+    }
+}
 /// Marks paper bets whose price was checked again before counting as filled.
 pub const CHECKED: &str = "price still there after 1s";
 const ENOUGH: usize = 20;
@@ -75,18 +85,23 @@ pub fn grade(kind: &str, bets: &[Bet]) -> Grade {
     let (average, se) = spread(&all);
     let (real_avg, real_se) = spread(&real);
     let t = if se.is_finite() { average / se } else { 0.0 };
+    // What a large test found takes more than a lucky week to overturn.
+    let (enough, bar) = if tested(kind).is_empty() { (ENOUGH, 1.65) } else { (3 * ENOUGH, 2.5) };
     let (stage, why) = if real.len() >= 6 && real_avg + real_se < 0.0 {
         ("stopped", format!("real bets lost {:.0}% on average over {}", -real_avg * 100.0, real.len()))
     } else if real_pnl <= -4.0 && real_pnl < -0.35 * staked {
         ("stopped", format!("real bets are down ${:.2}", -real_pnl))
-    } else if all.len() >= ENOUGH && t >= 1.65 && (real.len() < 5 || real_avg > 0.0) {
+    } else if all.len() >= enough && t >= bar && (real.len() < 5 || real_avg > 0.0) {
         ("proven", format!("earned {:.0}% a bet over {}", average * 100.0, all.len()))
     } else if all.len() >= ENOUGH && t <= -1.0 {
         ("paper", format!("lost {:.0}% a bet over {}", -average * 100.0, all.len()))
     } else if TRIAL.contains(&kind) {
         ("trial", format!("smallest real bets until {ENOUGH} results; has {}", all.len()))
     } else {
-        ("paper", format!("needs {ENOUGH} results and a clear profit; has {}", all.len()))
+        {
+        let known = tested(kind);
+        ("paper", format!("{known}{}needs {enough} results and a clear profit; has {}", if known.is_empty() { "" } else { "; " }, all.len()))
+    }
     };
     // What a win pays per $1, from the prices actually paid.
     let paid = mine.iter().filter(|b| per_dollar(b).is_some()).map(|b| b.price).collect::<Vec<_>>();
@@ -137,10 +152,13 @@ mod tests {
 
     #[test]
     fn money_follows_results() {
-        assert_eq!(grade("lag", &[]).stage, "trial");
+        assert_eq!(grade("arb", &[]).stage, "trial");
+        assert_eq!(grade("lag", &[]).stage, "paper");
         assert_eq!(grade("forecast", &[]).stage, "paper");
         assert!(grade("forecast", &[]).stake(20.0).is_err());
-        let good = grade("forecast", &run("forecast", false, &[(true, 27), (false, 3)]));
+        let good = grade("lag-sure", &run("lag-sure", false, &[(true, 27), (false, 3)]));
+        // A strategy that failed a large test needs more proof than that.
+        assert_eq!(grade("forecast", &run("forecast", false, &[(true, 27), (false, 3)])).stage, "paper");
         assert_eq!(good.stage, "proven");
         assert!(good.fraction > 0.0 && good.fraction <= CAP && good.growth > 0.0);
         assert!(good.stake(100.0).unwrap() > 1.0 && good.stake(1.0).unwrap() == 1.0);
@@ -149,7 +167,7 @@ mod tests {
         bad.extend(run("lag", true, &[(false, 6)]));
         assert_eq!(grade("lag", &bad).stage, "stopped");
         // A few lucky wins prove nothing.
-        assert_eq!(grade("lag", &run("lag", true, &[(true, 5)])).stage, "trial");
+        assert_eq!(grade("arb", &run("arb", true, &[(true, 5)])).stage, "trial");
         assert_eq!(grade("lag", &run("lag", false, &[(true, 9), (false, 21)])).stage, "paper");
     }
 
