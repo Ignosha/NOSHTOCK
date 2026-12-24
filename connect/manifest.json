@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "noshtock-connect",
   "display_name": "NOSHTOCK Connect",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Talk to the NOSHTOCK app from Claude: see what it is doing, pause it, protect a holding, and put trades up for your approval. Also researches US stocks (sends symbols to Yahoo Finance). It cannot send an order.",
   "author": {
     "name": "NOSHTOCK"
