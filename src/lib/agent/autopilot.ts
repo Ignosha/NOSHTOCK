@@ -37,7 +37,7 @@ import { CRYPTO_FEE, engineStatus, onEngine, runEvents, syncEngine } from "../ev
 import { robinhood } from "../broker/robinhood";
 import { CORE_SYMBOL, marks } from "./sleeves";
 import { computeSignal, sizePosition } from "../quant/signals";
-import { nativeLedger } from "../native";
+import { nativeLedger, notify } from "../native";
 import { paper } from "../broker/paper";
 import { store } from "../settings";
 import type { OrderIntent } from "../gate/gate";
