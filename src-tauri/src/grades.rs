@@ -12,7 +12,9 @@
 //! The size of a proven bet is Kelly's rule with the *measured* return in place
 //! of the hoped-for one, cut in half:
 //!
-//!     fraction = 0.5 x (average return - one standard error) / (what a win pays per $1)
+//! ```text
+//! fraction = 0.5 x (average return - one standard error) / (what a win pays per $1)
+//! ```
 //!
 //! and strategies are ranked by growth: bets a day x average ln(1 + fraction x return).
 

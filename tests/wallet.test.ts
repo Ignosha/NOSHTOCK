@@ -40,7 +40,7 @@ it("writes a report once a day after the close", () => {
   const now = Date.UTC(2026, 11, 24, 22);
   const bet = (over: Partial<Bet>) => ({ live: true, filled: 3, won: true, pnl: 1.2, resolved_at: now / 1000 - 60, yes: false, title: "Chicago", ...over }) as Bet;
   const grade = { kind: "lag", stage: "trial", real_bets: 1, real_won: 1, real_pnl: 1.2, paper_bets: 0, paper_won: 0, average: 0.5 } as Grade;
-  const r = writeReport({ robinhood: account, kalshi, why: "", total: 19.94 }, 19, [bet({}), bet({ live: false, pnl: 99 }), bet({ resolved_at: 5 })], [grade], now);
+  const r = writeReport({ robinhood: account, kalshi, why: "", total: 19.94 }, 19, [bet({}), bet({ live: false, pnl: 99 }), bet({ resolved_at: 5 })], [grade], null, now);
   expect(r.title).toBe("NOSHTOCK today: +$0.94");
   expect(r.text).toContain("Real bets settled in 24 hours: 1, won 1, result +$1.20.");
   expect(r.text).not.toContain("99");
@@ -51,4 +51,21 @@ it("makes phone names nobody can guess and reads only plain answers", () => {
   expect(newTopic()).not.toBe(newTopic());
   expect(readAnswer("approve 0a1b2c3d-1")).toEqual({ yes: true, id: "0a1b2c3d-1" });
   for (const bad of ["approve", "approve all", "buy 0a1b2c3d", "approve 0a1b2c3d; rm"]) expect(readAnswer(bad)).toBeNull();
+});
+
+it("runs small companies on paper against SPY", async () => {
+  const { smallPass, smallRecord, smallTrades, step } = await import("../src/lib/agent/smallPaper");
+  const now = Date.UTC(2026, 11, 28, 16);
+  let price = 10;
+  const quote = async (symbol: string) => ({ symbol, price: symbol === "SPY" ? 700 : price, asOf: now, regularOpen: now - 1, regularClose: now + 3600_000 }) as never;
+  await smallPass(now, quote, () => ["AAA", "BBB"]);
+  expect(smallTrades().map((t) => t.symbol)).toEqual(["AAA", "BBB"]);
+  price = 8;
+  await smallPass(now, quote, () => ["AAA"]); // both stopped, and not bought straight back
+  expect(smallRecord()).toMatchObject({ open: 0, closed: 2, won: 0, proven: false });
+  const t = { symbol: "A", at: now, entry: 10, spy: 700, mark: 10, closed: null, result: null, spyResult: null };
+  expect([step(t, 10, 700, now).closed, step(t, 14, 700, now).closed, step(t, 10, 700, now + 14 * 86_400_000).closed != null]).toEqual([null, now, true]);
+  memory.clear();
+  await smallPass(now + 7200_000, quote, () => ["AAA"]); // market closed
+  expect(smallTrades()).toEqual([]);
 });

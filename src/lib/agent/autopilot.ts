@@ -14,6 +14,7 @@
  *        autopilot → send GO orders; HOLD and NO-GO are never sent
  */
 import { dailyReport } from "./report";
+import { smallPass } from "./smallPaper";
 import { phoneAnswers, phoneOn, readAnswer, tellPhone } from "../phone";
 import { dayStart, lostTooMuch, readWallet } from "../wallet";
 import { buildDossier, forAnalyst } from "./dossier";
@@ -460,12 +461,12 @@ async function moonshotPass(acct: AccountView, policy: Policy) {
   await buyShares("moonshot", pick.symbol, largestOrder(acct.equity, cash, { ...policy, maxPositionPct: policy.moonshotPct }), `Moonshot: composite ${pick.composite}, volatility ${((pick.vol20 ?? 0) * 100).toFixed(0)}% a year. Most of these lose money.`);
 }
 
-/** The growth plan and full-market mode both need fresh market readings. */
+/** The growth plan, full-market mode and the small-company test need fresh market readings. */
 function ensureSweep() {
   const s = store.settings();
   const st = sweep.state();
   const stale = !st.lastPassCompletedAt || Date.now() - st.lastPassCompletedAt > 12 * 3600_000;
-  if ((store.policy().moonshotPct > 0 || (s.universe === "market" && !store.policy().cryptoFocus)) && stale && !st.running) {
+  if (stale && !st.running) {
     say("info", "Scanning the whole market in the background (10 to 60 minutes).");
     sweep.start(s.secContact, { etfs: s.sweepEtfs }).catch((e) => say("warn", `Market scan: ${(e as Error).message}`));
   }
@@ -894,6 +895,8 @@ function beat() {
   if (now >= nextWhole) {
     nextWhole = now + 5 * 60_000;
     void wholeAccount().catch((e) => say("warn", `Whole account: ${(e as Error).message}`)).then(dailyReport).catch((e) => say("warn", `Daily report: ${(e as Error).message}`));
+    ensureSweep();
+    void smallPass().catch(() => undefined); // Paper only; a missed reading is tried again in 5 minutes.
   }
   if (now >= nextCycle && !busy) {
     nextCycle = now + Math.max(5, store.settings().cycleMinutes) * 60_000;

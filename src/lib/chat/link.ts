@@ -10,6 +10,7 @@ import { robinhood } from "../broker/robinhood";
 import { store } from "../settings";
 import { updater } from "../updater";
 import { buildReport } from "../agent/report";
+import { smallRecord } from "../agent/smallPaper";
 import { readWallet } from "../wallet";
 import { CHAT_TOOLS, mcpList } from "./spec";
 
@@ -72,7 +73,7 @@ const run: Record<string, (a: any) => Promise<unknown>> = {
     const p = store.policy();
     return {
       settings: { contracts: p.events, contractsRealMoney: p.eventsLive, futures: p.futures, futuresRealMoney: p.futuresLive },
-      contracts: "bets" in bets ? { openReal: bets.bets.filter((b) => b.live && b.won == null && b.state !== "cancelled"), newestReal: bets.bets.filter((b) => b.live).slice(0, 25), newestPaper: bets.bets.filter((b) => !b.live).slice(0, 15), realResult: bets.live_pnl, strategies: bets.grades } : bets,
+      contracts: "bets" in bets ? { openReal: bets.bets.filter((b) => b.live && b.won == null && b.state !== "cancelled"), newestReal: bets.bets.filter((b) => b.live).slice(0, 25), newestPaper: bets.bets.filter((b) => !b.live).slice(0, 15), realResult: bets.live_pnl, strategies: bets.grades, smallCompaniesOnPaper: smallRecord() } : bets,
       recentChances: "opportunities" in e ? e.opportunities.slice(0, 20) : null,
       futures: "futures" in e ? { positions: e.futures, stopped: e.halted, notes: e.notes } : e,
     };
