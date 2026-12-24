@@ -296,7 +296,7 @@ pub fn top_up(cash: &kalshi::Cash, shard: u32, need: f64) -> Option<(u32, f64)> 
     }
     let (from, rich) = cash.pots.iter().copied().filter(|p| p.0 != shard).max_by(|a, b| a.1.total_cmp(&b.1))?;
     let amount = (3.0 * need - cash.on(shard)).min(rich / 2.0).max(short);
-    let amount = (amount * 100.0).ceil() / 100.0;
+    let amount = (amount * 100.0 - 1e-6).ceil() / 100.0;
     (amount <= rich + 1e-9).then_some((from, amount))
 }
 
