@@ -1,14 +1,15 @@
 import asyncio, aiohttp, math, time, random
 K = "https://external-api.kalshi.com/trade-api/v2"
 class Net:
-    def __init__(s, rate): s.gap, s.next, s.bad = 1/rate, 0, 0
+    def __init__(s, rate): s.gap, s.next, s.bad, s.least = 1/rate, 0, 0, 1/rate
     async def get(s, x, url, params=None, raw=False, tries=7):
         for i in range(tries):
             now = time.time(); s.next = max(s.next, now) + s.gap
             await asyncio.sleep(max(0, s.next - now))
             try:
                 async with x.get(url, params=params, timeout=aiohttp.ClientTimeout(total=90)) as r:
-                    if r.status == 200: return await (r.read() if raw else r.json())
+                    if r.status == 200:
+                        s.gap = max(s.gap*.985, s.least); return await (r.read() if raw else r.json())
                     if r.status == 404: return None
                     if r.status == 429: s.gap = min(s.gap*1.15, 1)
             except Exception: pass

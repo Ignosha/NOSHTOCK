@@ -23,10 +23,12 @@ async def main():
     pub, net = Net(6), Net(9)
     async with aiohttp.ClientSession() as x:
         rows = []
-        for coin in sys.argv[1:]:
+        coin, part, parts = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+        for coin in [coin]:
             px = await klines(x, pub, coin); C = px[:, 3]
             ms = await settled(net, x, f"KX{coin}15M", S0, S0 + N)
-            print(coin, "markets", len(ms), "prices", int(np.isfinite(C).sum()), flush=True)
+            ms = sorted(ms, key=lambda m: m["close_time"]); ms = ms[len(ms)*part//parts:len(ms)*(part+1)//parts]
+            print(coin, part, "markets", len(ms), "prices", int(np.isfinite(C).sum()), flush=True)
             async def one(m):
                 close = int(ts(m["close_time"])); op = close - 900; i = op - S0
                 k = f(m.get("floor_strike"))
@@ -62,10 +64,10 @@ async def main():
                         seen[sec] = cdf(math.log(C[j]/base)/math.sqrt(var*max(secs-40, 5) + 3e-4**2))
                     yes = side == "yes"; py = seen[sec]
                     rows.append((coin, m["ticker"], at, close-at, yes, pr, py if yes else 1-py, won == yes, n))
-            for b in range(0, len(ms), 400):
-                await asyncio.gather(*[one(m) for m in ms[b:b+400]])
+            for b in range(0, len(ms), 60):
+                await asyncio.gather(*[one(m) for m in ms[b:b+60]])
                 print("  ", coin, b, len(rows), "failed", net.bad, "gap", round(net.gap, 3), flush=True)
-    pickle.dump(rows, open(f"/tmp/rows-{sys.argv[1]}.pkl", "wb"))
+                pickle.dump(rows, open(f"/tmp/rows-{coin}-{part}.pkl", "wb"))
 def report():
     rows = [r for g in glob.glob("/tmp/rows/**/*.pkl", recursive=True) for r in pickle.load(open(g, "rb"))]
     rows.sort(key=lambda r: r[2]); mid = S0 + N/2

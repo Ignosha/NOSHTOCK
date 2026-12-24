@@ -1,13 +1,28 @@
 name: Kalshi lab
-on: { push: { branches: ["claude/kalshi-lab-weather"] } }
-permissions: { contents: read }
+on: { push: { branches: ["claude/kalshi-lab"] } }
+permissions: { contents: read, actions: read }
 jobs:
-  weather2:
+  check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
-      - run: python3 -m venv v && v/bin/pip install -q aiohttp numpy tzdata && cd lab && ../v/bin/python -u weather2.py
+      - run: python3 -m venv v && v/bin/pip install -q aiohttp numpy tzdata && gh run download 51522405949 -R ${{ github.repository }} -n weather2 -D /tmp/w2 && cd lab && ../v/bin/python -u chk.py
+        env: { GH_TOKEN: "${{ github.token }}" }
+  read:
+    strategy: { fail-fast: false, matrix: { coin: [BTC, ETH, SOL, XRP], part: [0, 1, 2, 3] } }
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m venv v && v/bin/pip install -q aiohttp numpy && cd lab && timeout 3000 ../v/bin/python -u crypto.py ${{ matrix.coin }} ${{ matrix.part }} 4
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: weather2, path: /tmp/weather2.pkl }
+        with: { name: "rows-${{ matrix.coin }}-${{ matrix.part }}", path: /tmp/rows-*.pkl }
+  report:
+    needs: read
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: /tmp/rows }
+      - run: python3 -m venv v && v/bin/pip install -q aiohttp numpy && cd lab && ../v/bin/python -u crypto.py report
