@@ -15,7 +15,7 @@ export default function Scoreboard({ grades }: { grades: Grade[] }) {
   const small = smallRecord();
   return (
     <Section title="Which strategies earn real money">
-      <p className="muted">Every strategy runs on paper beside the real one. Paper counts a bet only if the price was still there a second later. A strategy gets bigger real bets after 20 results with a clear profit, and loses its real money when real bets lose.</p>
+      <p className="muted">Every strategy runs on paper beside the real one. Paper counts a bet only if the price was still there a second later. Clear paper profits earn $1 real bets. Twenty real results with a clear profit earn bigger ones. Losing real money ends it.</p>
       {!grades.length && <div className="empty">No results yet.</div>}
       {grades.map((g) => (
         <div className="line" key={g.kind}>

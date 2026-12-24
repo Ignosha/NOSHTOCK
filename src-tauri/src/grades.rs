@@ -4,8 +4,8 @@
 //! counts a fill when the price was still there a second later. A strategy
 //! moves between four stages by its results:
 //!
-//! * `trial`: real money at the smallest size, because history tests supported it
-//! * `proven`: real money sized by what it has actually earned
+//! * `trial`: real money at the smallest size, because tests on past markets or its own paper results supported it
+//! * `proven`: at least 20 real results with a clear profit, so sized by what it has actually earned
 //! * `paper`: no real money yet
 //! * `stopped`: real money lost it the right to trade
 //!
@@ -37,6 +37,8 @@ fn tested(kind: &str) -> &'static str {
 pub const CHECKED: &str = "price still there after 1s";
 const ENOUGH: usize = 20;
 const CAP: f64 = 0.20;
+/// Real money one strategy may lose in all before it is stopped.
+const MOST_LOST: f64 = 4.0;
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Grade {
@@ -80,28 +82,30 @@ pub fn grade(kind: &str, bets: &[Bet]) -> Grade {
     let (real, paper) = (results(true), results(false));
     let wins = |live: bool| mine.iter().filter(|b| b.live == live && b.won == Some(true) && b.filled > 0).count();
     let real_pnl: f64 = mine.iter().filter(|b| b.live).filter_map(|b| b.pnl).sum();
-    let staked: f64 = mine.iter().filter(|b| b.live && per_dollar(b).is_some()).map(|b| f64::from(b.filled) * b.price).sum();
     let all: Vec<f64> = real.iter().chain(&paper).copied().collect();
     let (average, se) = spread(&all);
     let (real_avg, real_se) = spread(&real);
     let t = if se.is_finite() { average / se } else { 0.0 };
-    // What a large test found takes more than a lucky week to overturn.
-    let (enough, bar) = if tested(kind).is_empty() { (ENOUGH, 1.65) } else { (3 * ENOUGH, 2.5) };
+    // Twenty wins in a row at 90 cents is what luck looks like. What counts is how
+    // many losses there should have been by now if the prices were fair.
+    let due: f64 = mine.iter().filter(|b| per_dollar(b).is_some()).map(|b| 1.0 - b.price).sum();
+    let known = tested(kind);
+    // What a large test found takes more than a good week to overturn.
+    let (enough, bar) = if known.is_empty() { (6.0, 1.3) } else { (20.0, 2.5) };
     let (stage, why) = if real.len() >= 6 && real_avg + real_se < 0.0 {
         ("stopped", format!("real bets lost {:.0}% on average over {}", -real_avg * 100.0, real.len()))
-    } else if real_pnl <= -4.0 && real_pnl < -0.35 * staked {
+    } else if real_pnl <= -MOST_LOST {
         ("stopped", format!("real bets are down ${:.2}", -real_pnl))
-    } else if all.len() >= enough && t >= bar && (real.len() < 5 || real_avg > 0.0) {
-        ("proven", format!("earned {:.0}% a bet over {}", average * 100.0, all.len()))
+    } else if real.len() >= ENOUGH && real_avg > 0.0 && due >= 10.0 && t >= bar.max(2.0) {
+        ("proven", format!("earned {:.1}% a bet over {}, {} of them real", average * 100.0, all.len(), real.len()))
     } else if all.len() >= ENOUGH && t <= -1.0 {
         ("paper", format!("lost {:.0}% a bet over {}", -average * 100.0, all.len()))
+    } else if due >= enough && t >= bar {
+        ("trial", format!("earned {:.1}% a bet over {}; small real bets until {ENOUGH} real results", average * 100.0, all.len()))
     } else if TRIAL.contains(&kind) {
-        ("trial", format!("smallest real bets until {ENOUGH} results; has {}", all.len()))
+        ("trial", format!("small real bets until {ENOUGH} real results; has {}", real.len()))
     } else {
-        {
-        let known = tested(kind);
-        ("paper", format!("{known}{}needs {enough} results and a clear profit; has {}", if known.is_empty() { "" } else { "; " }, all.len()))
-    }
+        ("paper", format!("{known}{}needs a clear profit where {enough:.0} losses would be normal; so far {due:.1}", if known.is_empty() { "" } else { "; " }))
     };
     // What a win pays per $1, from the prices actually paid.
     let paid = mine.iter().filter(|b| per_dollar(b).is_some()).map(|b| b.price).collect::<Vec<_>>();
@@ -156,12 +160,22 @@ mod tests {
         assert_eq!(grade("lag", &[]).stage, "paper");
         assert_eq!(grade("forecast", &[]).stage, "paper");
         assert!(grade("forecast", &[]).stake(20.0).is_err());
-        let good = grade("lag-sure", &run("lag-sure", false, &[(true, 27), (false, 3)]));
-        // A strategy that failed a large test needs more proof than that.
-        assert_eq!(grade("forecast", &run("forecast", false, &[(true, 27), (false, 3)])).stage, "paper");
+        // Paper alone earns small real bets, and only real results earn bigger ones.
+        let paper = run("lag-sure", false, &[(true, 27), (false, 3)]);
+        assert_eq!(grade("lag-sure", &paper).stage, "trial");
+        assert_eq!(grade("lag-sure", &paper).stake(100.0), Ok(1.0));
+        let mut both = paper.clone();
+        both.extend(run("lag-sure", true, &[(true, 18), (false, 2)]));
+        let good = grade("lag-sure", &both);
         assert_eq!(good.stage, "proven");
         assert!(good.fraction > 0.0 && good.fraction <= CAP && good.growth > 0.0);
         assert!(good.stake(100.0).unwrap() > 1.0 && good.stake(1.0).unwrap() == 1.0);
+        // Twenty straight wins at 90 cents: two losses were due, so it says little.
+        let mut lucky = run("lag-sure", false, &[(true, 20)]);
+        lucky.iter_mut().for_each(|b| (b.price, b.pnl) = (0.9, Some(0.18)));
+        assert_eq!(grade("lag-sure", &lucky).stage, "paper");
+        // A strategy that failed a large test needs more proof than that.
+        assert_eq!(grade("forecast", &run("forecast", false, &[(true, 27), (false, 3)])).stage, "paper");
         // Six real losses in a row end it, whatever paper says.
         let mut bad = run("lag", false, &[(true, 40)]);
         bad.extend(run("lag", true, &[(false, 6)]));
