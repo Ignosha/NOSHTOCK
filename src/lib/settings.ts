@@ -69,6 +69,7 @@ const K = {
   snapshots: "noshtock.equitySnapshots",
   session: "noshtock.session",
   owner: "noshtock.owner",
+  dayStart: "noshtock.dayStart",
 };
 
 /** How the person entered the desk. Robinhood sign-in happens on Robinhood's own page (OAuth); the desk never sees a password. */
@@ -103,6 +104,8 @@ export interface Owner {
 }
 
 export const store = {
+  dayStart: (): { day: string; total: number } | null => read(K.dayStart, null as { day: string; total: number } | null),
+  saveDayStart: (d: { day: string; total: number }) => localStorage.setItem(K.dayStart, JSON.stringify(d)),
   owner: (): Owner => read(K.owner, { pausedUntil: 0, keep: [] as string[] }),
   saveOwner: (o: Owner) => localStorage.setItem(K.owner, JSON.stringify(o)),
   keep(symbol: string, on: boolean) {

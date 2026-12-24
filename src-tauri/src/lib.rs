@@ -28,6 +28,7 @@ pub mod engine;
 pub mod events;
 pub mod feeds;
 pub mod gate;
+pub mod grades;
 pub mod host;
 pub mod ledger;
 pub mod ownership;
@@ -546,9 +547,11 @@ async fn macro_data(app: AppHandle) -> Result<feeds::catalysts::Macro, String> {
 
 #[tauri::command]
 async fn events_cycle(app: AppHandle, live: bool, other_equity: f64, held: Vec<String>) -> Result<events::Report, String> {
-    let _one = events::LOCK.lock().await;
     let path = db_path(&app)?;
-    events::cycle(&events::Desk { db: &path, live, keys: engine::engine().keys(), other_equity, held }).await
+    // The slow reading comes first: holding the lock through it kept the fast strategies waiting.
+    let read = events::weather(&path).await;
+    let _one = events::LOCK.lock().await;
+    events::cycle(&events::Desk { db: &path, live, keys: engine::engine().keys(), other_equity, held }, read).await
 }
 
 #[tauri::command]
@@ -563,6 +566,14 @@ async fn events_propose(app: AppHandle, ticker: String, probability: f64, reason
         report.log.push(line);
     }
     Ok(report)
+}
+
+/// Kalshi cash and open contracts at cost, for one view of the whole account.
+#[tauri::command]
+async fn kalshi_wallet(app: AppHandle) -> Result<events::Wallet, String> {
+    let keys = engine::engine().keys().ok_or("Kalshi is not connected.")?;
+    let cash = feeds::kalshi::balance(&keys).await?;
+    events::wallet(&db_path(&app)?, cash)
 }
 
 #[tauri::command]
@@ -627,6 +638,7 @@ pub fn run() {
             events_cycle,
             events_propose,
             events_state,
+            kalshi_wallet,
             event_markets,
             kalshi_check,
             opencode_models,

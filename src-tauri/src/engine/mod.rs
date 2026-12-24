@@ -40,6 +40,10 @@ pub struct Config {
     /// Trade futures automatically, and whether with real money.
     pub futures: bool,
     pub futures_live: bool,
+    /// Rest cheap orders for Kalshi's reward money. Off: they bet on long shots with
+    /// no forecast, no reward was ever seen, and the search used up Kalshi's request limit.
+    #[serde(default)]
+    pub rewards: bool,
     pub other_equity: f64,
     pub held: Vec<String>,
     pub pairs: Vec<String>,
@@ -96,6 +100,9 @@ impl Engine {
     }
     pub fn set_keys(&self, k: Option<kalshi::Keys>) {
         *write(&self.keys) = k;
+    }
+    pub fn rewards(&self) -> bool {
+        read(&self.cfg).rewards
     }
     pub fn running(&self) -> bool {
         let c = read(&self.cfg);
@@ -254,6 +261,9 @@ async fn quotes(db: PathBuf) {
     let mut farm_at = 0;
     loop {
         tokio::time::sleep(Duration::from_secs(20)).await;
+        if !engine().rewards() {
+            engine().note("farm", "off: no reward was ever seen for these orders");
+        }
         let desk = engine().desk(&db);
         let mut r = Report::default();
         if let Some(d) = &desk {
@@ -263,7 +273,7 @@ async fn quotes(db: PathBuf) {
                 r.log.push(e);
             }
             engine().note("maker", maker::pass(d, &mut r).await.unwrap_or_else(|e| e));
-            if now() - farm_at >= 120 {
+            if engine().rewards() && now() - farm_at >= 120 {
                 farm_at = now();
                 if let Err(e) = liquidity_farmer::pass(Some(d), &db, &mut r).await {
                     engine().note("farm", e);
@@ -271,7 +281,7 @@ async fn quotes(db: PathBuf) {
             }
         } else {
             engine().note("maker", "off until Autopilot is running");
-            if now() - farm_at >= 300 {
+            if engine().rewards() && now() - farm_at >= 300 {
                 farm_at = now();
                 if let Err(e) = liquidity_farmer::pass(None, &db, &mut r).await {
                     engine().note("farm", e);

@@ -46,6 +46,11 @@ pub async fn pass(d: &Desk<'_>, r: &mut Report) -> Result<String, String> {
         return Ok("paused: weather alerts not readable".into());
     }
     let bets = events::all(d.db)?;
+    if d.live {
+        if let Err(why) = crate::grades::grade("maker", &bets).stake(0.0) {
+            return Ok(why);
+        }
+    }
     let mine: Vec<&Bet> = bets.iter().filter(|b| b.kind == "maker" && b.live == d.live && events::active(b)).collect();
     if mine.iter().any(|b| b.state == "resting") {
         return Ok("quoting".into());

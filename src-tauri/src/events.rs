@@ -5,6 +5,7 @@ use crate::db::{self, Bet};
 use crate::engine::{self, ws_state::now_ms};
 use crate::feeds::{catalysts, kalshi, kalshi::Style, now};
 use crate::gate;
+use crate::grades::{self, Grade};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -24,6 +25,33 @@ pub struct Desk<'a> {
     /// Money outside Kalshi, for sizing against the whole account.
     pub other_equity: f64,
     pub held: Vec<String>,
+}
+
+impl Desk<'_> {
+    /// The same desk with paper money, which always runs beside the real one.
+    pub fn paper(&self) -> Desk<'_> {
+        Desk { db: self.db, live: false, keys: None, other_equity: self.other_equity, held: self.held.clone() }
+    }
+}
+
+/// What this strategy has earned the right to do.
+pub fn standing(path: &Path, kind: &str) -> Result<Grade, String> {
+    Ok(grades::grade(kind, &all(path)?))
+}
+
+#[derive(Serialize)]
+pub struct Wallet {
+    pub cash: f64,
+    /// Open contracts at what they cost. Their worth is only known at settlement.
+    pub open: f64,
+    pub total: f64,
+    pub bets: Vec<Bet>,
+}
+
+pub fn wallet(path: &Path, cash: f64) -> Result<Wallet, String> {
+    let bets: Vec<Bet> = all(path)?.into_iter().filter(|b| b.live && b.won.is_none() && b.filled > 0 && active(b)).collect();
+    let open = bets.iter().map(|b| f64::from(b.filled) * b.price).sum();
+    Ok(Wallet { cash, open, total: cash + open, bets })
 }
 
 #[derive(Serialize, Default)]
@@ -194,7 +222,7 @@ pub fn refuse(bets: &[Bet], m: &kalshi::Market, kind: &str, live: bool, held: &[
     }
     let same = || bets.iter().filter(|b| b.live == live);
     // Both sides of one market belong together when making a spread.
-    if same().any(|b| b.event == m.event && ((active(b) && !(kind == "maker" && b.kind == "maker")) || matches!(b.kind.as_str(), "forecast" | "tail"))) {
+    if same().any(|b| b.event == m.event && ((active(b) && !(kind == "maker" && b.kind == "maker") && !(!live && b.kind != kind)) || matches!(b.kind.as_str(), "forecast" | "tail"))) {
         return Some("already have a bet on this event".into());
     }
     if let Some(why) = gate::doubled(&m.ticker, held) {
@@ -203,7 +231,7 @@ pub fn refuse(bets: &[Bet], m: &kalshi::Market, kind: &str, live: bool, held: &[
     let most = match kind {
         "forecast" => MAX_OPEN,
         "tail" => 3,
-        "lag" => 2,
+        "lag" | "lag-wide" | "lag-early" => 3,
         "farm" => 1,
         _ => usize::MAX,
     };
@@ -342,8 +370,13 @@ fn line(b: &Bet) -> String {
     format!("{} {} {}× {} at {:.0}¢ · {} · {}", if b.live { "LIVE" } else { "PAPER" }, side(b.yes), b.contracts, b.ticker, b.price * 100.0, b.kind, b.state)
 }
 
-/// Judge one probability and place it if it passes. Returns what happened.
+/// Judge one probability on paper, and with real money when the strategy may use it.
 pub async fn consider(d: &Desk<'_>, m: &kalshi::Market, p_yes: f64, source: &str, r: &mut Report) -> Result<String, String> {
+    let on_paper = consider_on(&d.paper(), m, p_yes, source, r).await?;
+    if d.live { consider_on(d, m, p_yes, source, r).await } else { Ok(on_paper) }
+}
+
+async fn consider_on(d: &Desk<'_>, m: &kalshi::Market, p_yes: f64, source: &str, r: &mut Report) -> Result<String, String> {
     if !p_yes.is_finite() || !(0.0..=1.0).contains(&p_yes) {
         return Err("probability must be between 0 and 1".into());
     }
@@ -351,7 +384,8 @@ pub async fn consider(d: &Desk<'_>, m: &kalshi::Market, p_yes: f64, source: &str
     let (cash, total) = funds(d, &bets).await?;
     let p = gate::calibrate(p_yes, gate::trust(&history(d.db, false)?));
     let pick = match gate::pick(p, m.yes_bid, m.yes_ask, total, hurdle(d.db)) {
-        Ok(x) if x.stake <= cash + 1e-9 => x,
+        // A real bet may be cut down to its allowance below.
+        Ok(x) if x.stake <= cash + 1e-9 || (d.live && cash >= 1.0) => x,
         Ok(x) => return Ok(format!("NO-GO {}: needs ${:.2}, ${cash:.2} available", m.ticker, x.stake)),
         Err(why) => return Ok(format!("NO-GO {}: {why}", m.ticker)),
     };
@@ -359,7 +393,15 @@ pub async fn consider(d: &Desk<'_>, m: &kalshi::Market, p_yes: f64, source: &str
     if let Some(why) = refuse(&bets, m, kind, d.live, &d.held, total, now()) {
         return Ok(format!("NO-GO {}: {why}", m.ticker));
     }
-    let order = Order { kind, yes: pick.yes, price: pick.price, contracts: pick.contracts, p_raw: if pick.yes { p_yes } else { 1.0 - p_yes }, p_used: pick.p, source, take: None };
+    let contracts = if d.live {
+        match grades::grade(kind, &bets).stake(total) {
+            Ok(most) => pick.contracts.min((most.min(cash) / pick.price + 1e-9).floor().max(1.0) as u32),
+            Err(why) => return Ok(format!("NO-GO {}: {why}", m.ticker)),
+        }
+    } else {
+        pick.contracts
+    };
+    let order = Order { kind, yes: pick.yes, price: pick.price, contracts, p_raw: if pick.yes { p_yes } else { 1.0 - p_yes }, p_used: pick.p, source, take: None };
     Ok(match submit(d, m, order, r).await {
         Ok(b) => line(&b),
         Err(why) => format!("NO-GO {}: {why}", m.ticker),
@@ -417,12 +459,12 @@ pub async fn weather(path: &Path) -> (Vec<Priced>, Vec<String>) {
     (out, errors)
 }
 
-pub async fn cycle(d: &Desk<'_>) -> Result<Report, String> {
+pub async fn cycle(d: &Desk<'_>, read: (Vec<Priced>, Vec<String>)) -> Result<Report, String> {
     let mut r = Report::default();
     settle(d, &mut r, false).await?;
-    let (priced, errors) = weather(d.db).await;
+    let (priced, errors) = read;
     r.log.extend(errors);
-    let taken: Vec<String> = all(d.db)?.into_iter().map(|b| b.event).collect();
+    let taken: Vec<String> = all(d.db)?.into_iter().filter(|b| !b.live).map(|b| b.event).collect();
     let edge = |x: &Priced| x.market.yes_bid.zip(x.market.yes_ask).map_or(-1.0, |(b, a)| (x.p - a).max(b - x.p));
     for city in &catalysts::CITIES {
         let best = priced.iter().filter(|x| x.series == city.series && !taken.contains(&x.market.event) && edge(x) > gate::MIN_EDGE).max_by(|a, b| edge(a).total_cmp(&edge(b)));
@@ -444,13 +486,15 @@ pub struct State {
     pub resolved: usize,
     pub paper_cash: f64,
     pub live_pnl: f64,
+    /// Every strategy, best growth first.
+    pub grades: Vec<Grade>,
 }
 
 pub fn state(path: &Path) -> Result<State, String> {
     let bets = all(path)?;
     let h = history(path, false)?;
     let recent = &h[h.len().saturating_sub(gate::CALIBRATION_WINDOW)..];
-    Ok(State { brier: gate::brier(recent), trust: gate::trust(&h), resolved: h.len(), paper_cash: paper_cash(&bets), live_pnl: bets.iter().filter(|b| b.live).filter_map(|b| b.pnl).sum(), bets })
+    Ok(State { grades: grades::all(&bets), brier: gate::brier(recent), trust: gate::trust(&h), resolved: h.len(), paper_cash: paper_cash(&bets), live_pnl: bets.iter().filter(|b| b.live).filter_map(|b| b.pnl).sum(), bets })
 }
 
 #[cfg(test)]

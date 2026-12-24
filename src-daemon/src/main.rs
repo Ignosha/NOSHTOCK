@@ -13,6 +13,8 @@ mod events;
 mod feeds;
 #[path = "../../src-tauri/src/gate.rs"]
 mod gate;
+#[path = "../../src-tauri/src/grades.rs"]
+mod grades;
 mod host;
 #[path = "../../src-tauri/src/ledger.rs"]
 mod ledger;
@@ -59,8 +61,9 @@ async fn main() {
             }
             if n % 30 == 2 {
                 if let Some(d) = engine::engine().desk(&db) {
+                    let read = events::weather(&db).await;
                     let _one = events::LOCK.lock().await;
-                    match events::cycle(&d).await {
+                    match events::cycle(&d, read).await {
                         Ok(r) => engine::record(r),
                         Err(e) => println!("predictions: {e}"),
                     }

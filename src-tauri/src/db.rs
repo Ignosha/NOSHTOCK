@@ -138,7 +138,7 @@ pub fn speed(db: &Connection, venue: &str) -> Option<f64> {
 /// count even when the order never filled: the prediction was still made.
 pub fn history(db: &Connection, lag: bool) -> Result<Vec<(f64, bool)>, String> {
     let mut q = db.prepare(if lag {
-        "SELECT p_raw, won FROM bets WHERE won IS NOT NULL AND kind = 'lag' ORDER BY resolved_at, id"
+        "SELECT p_raw, won FROM bets WHERE won IS NOT NULL AND kind LIKE 'lag%' ORDER BY resolved_at, id"
     } else {
         "SELECT p_raw, won FROM bets WHERE won IS NOT NULL AND kind IN ('forecast', 'tail') ORDER BY resolved_at, id"
     }).map_err(|e| e.to_string())?;

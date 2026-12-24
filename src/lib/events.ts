@@ -9,9 +9,15 @@ export interface NativeCheck { id: string; label: string; value: string; limit: 
 export interface CryptoReport { checks: NativeCheck[]; imbalance: number | null; open_interest: number | null; fear_greed: number | null; mood: string | null; tvl_7d: number | null; regime: string | null; volatility: number | null; hurst: number | null; rsi: number | null }
 export interface Bet {
   id: string; ticker: string; event: string; title: string; live: boolean; yes: boolean; price: number; contracts: number; p_raw: number; p_used: number;
-  source: string; placed_at: number; state: string; order_id: string | null; filled: number; won: boolean | null; pnl: number | null; resolved_at: number | null;
+  kind: string; source: string; placed_at: number; state: string; order_id: string | null; filled: number; won: boolean | null; pnl: number | null; resolved_at: number | null;
 }
-export interface EventState { bets: Bet[]; brier: number | null; trust: number; resolved: number; paper_cash: number; live_pnl: number }
+/** One strategy's record and what it may do with real money. See src-tauri/src/grades.rs. */
+export interface Grade {
+  kind: string; stage: "trial" | "proven" | "paper" | "stopped"; why: string; real_bets: number; real_won: number; real_pnl: number;
+  paper_bets: number; paper_won: number; average: number; t: number; fraction: number; growth: number;
+}
+export interface EventState { bets: Bet[]; brier: number | null; trust: number; resolved: number; paper_cash: number; live_pnl: number; grades: Grade[] }
+export interface KalshiWallet { cash: number; open: number; total: number; bets: Bet[] }
 export interface EventReport { log: string[]; changed: Bet[] }
 export interface EventMarket { ticker: string; event: string; title: string; yes_bid: number | null; yes_ask: number | null; status: string }
 export interface Macro { cpi_yoy: [string, number] | null; fed_funds: [string, number] | null; unemployment: [string, number] | null; vix: [string, number] | null; yield_curve: [string, number] | null; credit_spread: [string, number] | null; credit_spread_before: [string, number] | null }
@@ -78,6 +84,7 @@ export function onEngine<T>(name: "engine-tick" | "engine-log" | "spot-move" | "
 export const macroData = () => (need(), invoke<Macro>("macro_data"));
 export const eventsState = () => (need(), invoke<EventState>("events_state"));
 export const eventMarkets = (series: string) => (need(), invoke<EventMarket[]>("event_markets", { series }));
+export const kalshiWallet = () => (need(), invoke<KalshiWallet>("kalshi_wallet"));
 export const kalshiBalance = () => (need(), invoke<number>("kalshi_check"));
 
 /** Real event orders need the live venue, Autopilot, the person's switch and no kill switch. */

@@ -144,6 +144,15 @@ pub async fn open_markets_now(series: &str) -> Result<Vec<Market>, String> {
     Ok(v["markets"].as_array().ok_or("no market list")?.iter().filter_map(read_market).collect())
 }
 
+/// Fresh quotes for named contracts in one request, ahead of the queue.
+pub async fn quotes_now(tickers: &[String]) -> Result<Vec<Market>, String> {
+    if tickers.is_empty() || tickers.iter().any(|t| !valid(t)) {
+        return Ok(vec![]);
+    }
+    let v = super::get_now(&format!("{HOST}{ROOT}/markets?limit=1000&tickers={}", tickers.join(","))).await?;
+    Ok(v["markets"].as_array().ok_or("no market list")?.iter().filter_map(read_market).collect())
+}
+
 pub async fn market(db_path: &Path, ticker: &str) -> Result<Market, String> {
     if !valid(ticker) {
         return Err("Invalid contract".into());
