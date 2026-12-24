@@ -18,6 +18,8 @@ use crate::host::reqwest::Method;
 
 const HOST: &str = "https://external-api.kalshi.com";
 const ROOT: &str = "/trade-api/v2";
+/// Crypto contracts are paid from their own pot of cash.
+pub const CRYPTO_SHARD: u32 = 2;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Market {
@@ -35,6 +37,8 @@ pub struct Market {
     pub ask_size: f64,
     /// Unix seconds.
     pub close: i64,
+    /// Kalshi keeps cash in separate pots; a bet is paid only from its own market's pot.
+    pub shard: u32,
 }
 
 pub fn read_market(m: &Value) -> Option<Market> {
@@ -54,7 +58,14 @@ pub fn read_market(m: &Value) -> Option<Market> {
         bid_size: num(&m["yes_bid_size_fp"]).unwrap_or(0.0),
         ask_size: num(&m["yes_ask_size_fp"]).unwrap_or(0.0),
         close: super::parse_utc(m["close_time"].as_str().unwrap_or("")).unwrap_or(0),
+        shard: m["exchange_index"].as_u64().map_or_else(|| usual_shard(m["ticker"].as_str().unwrap_or("")), |x| x as u32),
     })
+}
+
+/// Where Kalshi puts new markets, for replies that leave the pot out.
+fn usual_shard(ticker: &str) -> u32 {
+    let crypto = ["KXBTC", "KXETH", "KXSOL", "KXXRP", "KXDOGE"].iter().any(|c| ticker.starts_with(c));
+    if crypto { CRYPTO_SHARD } else { 0 }
 }
 
 pub fn valid(ticker: &str) -> bool {
@@ -229,9 +240,42 @@ pub async fn margin(keys: &Keys, method: &str, path: &str, body: Option<Value>) 
     call(keys, if method == "POST" { Method::POST } else { Method::GET }, path, body).await
 }
 
-pub async fn balance(keys: &Keys) -> Result<f64, String> {
+/// All the cash, and how much of it is in each pot.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Cash {
+    pub total: f64,
+    pub pots: Vec<(u32, f64)>,
+}
+
+impl Cash {
+    /// What a bet on this pot could use. Without a breakdown, all of it.
+    pub fn on(&self, shard: u32) -> f64 {
+        if self.pots.is_empty() { self.total } else { self.pots.iter().find(|p| p.0 == shard).map_or(0.0, |p| p.1).min(self.total) }
+    }
+}
+
+pub async fn cash(keys: &Keys) -> Result<Cash, String> {
     let v = call(keys, Method::GET, "/portfolio/balance", None).await?;
-    read_balance(&v).ok_or_else(|| "Kalshi balance not readable".into())
+    let total = read_balance(&v).ok_or("Kalshi balance not readable")?;
+    let pots = v["balance_breakdown"].as_array().into_iter().flatten().filter_map(|p| Some((p["exchange_index"].as_u64()? as u32, num(&p["balance"])?))).collect();
+    Ok(Cash { total, pots })
+}
+
+pub async fn balance(keys: &Keys) -> Result<f64, String> {
+    Ok(cash(keys).await?.total)
+}
+
+fn move_body(id: &str, from: u32, to: u32, dollars: f64) -> Value {
+    // The amount is in hundredths of a cent. Both ends are this account's own event contracts.
+    json!({"source": "event_contract", "destination": "event_contract", "amount": (dollars * 100.0 + 1e-6).floor() as i64 * 100, "client_transfer_id": id, "source_exchange_shard": from, "destination_exchange_shard": to})
+}
+
+/// Move cash between two pots of the same Kalshi account. It never leaves the account.
+pub async fn move_cash(keys: &Keys, id: &str, from: u32, to: u32, dollars: f64) -> Result<(), String> {
+    if from == to || !(0.01..=1_000_000.0).contains(&dollars) {
+        return Err("nothing to move".into());
+    }
+    call(keys, Method::POST, "/portfolio/intra_exchange_instance_transfer", Some(move_body(id, from, to, dollars))).await.map(|_| ())
 }
 
 fn read_balance(v: &Value) -> Option<f64> {
@@ -316,6 +360,17 @@ mod tests {
     use rsa::pkcs8::EncodePrivateKey;
     use rsa::pss::{Signature, VerifyingKey};
     use rsa::signature::Verifier;
+
+    #[test]
+    fn cash_sits_in_pots() {
+        let c = Cash { total: 6.4, pots: vec![(0, 6.4), (2, 0.0)] };
+        assert_eq!((c.on(0), c.on(2), c.on(3)), (6.4, 0.0, 0.0));
+        assert_eq!(Cash { total: 6.4, pots: vec![] }.on(2), 6.4);
+        assert_eq!(move_body("x", 0, 2, 3.2)["amount"], 32_000); // $3.20 in hundredths of a cent
+        let m = |v| read_market(&v).unwrap().shard;
+        assert_eq!(m(json!({"ticker": "KXBTC15M-X", "exchange_index": 0})), 0);
+        assert_eq!((m(json!({"ticker": "KXBTC15M-X"})), m(json!({"ticker": "KXHIGHNY-X"}))), (2, 0));
+    }
 
     #[test]
     fn signs_the_documented_message() {

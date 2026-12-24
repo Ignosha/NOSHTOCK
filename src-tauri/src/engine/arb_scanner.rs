@@ -115,6 +115,9 @@ async fn fire(d: &Desk<'_>, f: &Found, ms: &[Market], r: &mut Report) -> Result<
     if legs.len() != f.legs.len() {
         return Ok("a contract is no longer listed".into());
     }
+    if !events::ready(d, legs[0].1.shard, f.cost).await? {
+        return Ok("cash is on its way inside Kalshi".into());
+    }
     // Thinnest first: if any leg is going to miss, find out before buying the rest.
     legs.sort_by(|a, b| size(a.1, a.0.yes).total_cmp(&size(b.1, b.0.yes)));
     let buy = |l: &Leg, m: &Market| {
@@ -245,7 +248,7 @@ mod tests {
     use super::*;
 
     pub fn m(ticker: &str, kind: &str, floor: Option<f64>, cap: Option<f64>, bid: f64, ask: f64) -> Market {
-        Market { ticker: ticker.into(), event: "KXHIGHNY-X".into(), title: String::new(), yes_bid: Some(bid), yes_ask: Some(ask), kind: kind.into(), floor, cap, status: "active".into(), result: String::new(), bid_size: 5.0, ask_size: 5.0, close: 0 }
+        Market { ticker: ticker.into(), event: "KXHIGHNY-X".into(), title: String::new(), yes_bid: Some(bid), yes_ask: Some(ask), kind: kind.into(), floor, cap, status: "active".into(), result: String::new(), bid_size: 5.0, ask_size: 5.0, close: 0, shard: 0 }
     }
 
     #[test]

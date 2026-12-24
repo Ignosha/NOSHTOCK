@@ -273,16 +273,60 @@ pub async fn flatten(d: &Desk<'_>, mut b: Bet, r: &mut Report) -> Result<(), Str
 
 /// Money free for bets, and the whole account they are sized against.
 pub async fn funds(d: &Desk<'_>, bets: &[Bet]) -> Result<(f64, f64), String> {
-    let cash = if !d.live {
-        paper_cash(bets)
-    } else if let Some(known) = engine::engine().cash() {
-        known
-    } else {
-        let read = kalshi::balance(d.keys.as_ref().ok_or("Kalshi is not connected")?).await?;
-        engine::engine().set_cash(Some(read));
-        read
-    };
+    let cash = if d.live { pots(d).await?.total } else { paper_cash(bets) };
     Ok((cash, d.other_equity.max(0.0) + cash))
+}
+
+async fn pots(d: &Desk<'_>) -> Result<kalshi::Cash, String> {
+    if let Some(known) = engine::engine().cash() {
+        return Ok(known);
+    }
+    let read = kalshi::cash(d.keys.as_ref().ok_or("Kalshi is not connected")?).await?;
+    engine::engine().set_cash(Some(read.clone()));
+    Ok(read)
+}
+
+/// How much to move, and from which pot, so this one holds `need`. A few bets'
+/// worth goes at once, but never more than half of what the other pot has
+/// unless the bet itself needs it.
+pub fn top_up(cash: &kalshi::Cash, shard: u32, need: f64) -> Option<(u32, f64)> {
+    let short = need - cash.on(shard);
+    if short <= 0.0 {
+        return None;
+    }
+    let (from, rich) = cash.pots.iter().copied().filter(|p| p.0 != shard).max_by(|a, b| a.1.total_cmp(&b.1))?;
+    let amount = (3.0 * need - cash.on(shard)).min(rich / 2.0).max(short);
+    let amount = (amount * 100.0).ceil() / 100.0;
+    (amount <= rich + 1e-9).then_some((from, amount))
+}
+
+/// Real money for a bet on this pot. Kalshi pays each bet only from its own
+/// market's pot, and unlike its website it does not fill the pot for an app.
+/// `Ok(false)`: cash is on its way, so the next chance can use it.
+pub async fn ready(d: &Desk<'_>, shard: u32, need: f64) -> Result<bool, String> {
+    static LAST: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+    use std::sync::atomic::Ordering::SeqCst;
+    if !d.live {
+        return Ok(true);
+    }
+    let cash = pots(d).await?;
+    if cash.on(shard) + 1e-9 >= need {
+        return Ok(true);
+    }
+    if let Some(why) = engine::halt_reason(true) {
+        return Err(why);
+    }
+    let Some((from, amount)) = top_up(&cash, shard, need) else { return Err(format!("needs ${need:.2}, ${:.2} in this part of Kalshi", cash.on(shard))) };
+    if now() - LAST.load(SeqCst) < 120 {
+        return Err("waiting for cash to arrive in this part of Kalshi".into());
+    }
+    LAST.store(now(), SeqCst);
+    let h = hex::encode(&Sha256::digest(format!("move|{from}|{shard}|{}", now_ms()).as_bytes())[..16]);
+    let id = format!("{}-{}-4{}-a{}-{}", &h[..8], &h[8..12], &h[13..16], &h[17..20], &h[20..32]);
+    kalshi::move_cash(d.keys.as_ref().ok_or("Kalshi is not connected")?, &id, from, shard, amount).await?;
+    engine::engine().set_cash(None);
+    engine::record(Report { log: vec![format!("Moved ${amount:.2} inside your Kalshi account to where {} bets are paid from.", if shard == kalshi::CRYPTO_SHARD { "crypto" } else { "these" })], ..Default::default() });
+    Ok(false)
 }
 
 /// Extra edge asked for because of what recent fills really cost.
@@ -401,6 +445,9 @@ async fn consider_on(d: &Desk<'_>, m: &kalshi::Market, p_yes: f64, source: &str,
     } else {
         pick.contracts
     };
+    if !ready(d, m.shard, pick.price * f64::from(contracts)).await? {
+        return Ok(format!("NO-GO {}: cash is on its way inside Kalshi", m.ticker));
+    }
     let order = Order { kind, yes: pick.yes, price: pick.price, contracts, p_raw: if pick.yes { p_yes } else { 1.0 - p_yes }, p_used: pick.p, source, take: None };
     Ok(match submit(d, m, order, r).await {
         Ok(b) => line(&b),
@@ -502,10 +549,20 @@ mod tests {
     use super::*;
 
     fn market(status: &str, result: &str, bid: f64, ask: f64) -> kalshi::Market {
-        kalshi::Market { ticker: "KXBTCD-X-T1".into(), event: "KXBTCD-X".into(), title: "t".into(), yes_bid: Some(bid), yes_ask: Some(ask), kind: "greater".into(), floor: None, cap: None, status: status.into(), result: result.into(), bid_size: 9.0, ask_size: 9.0, close: 0 }
+        kalshi::Market { ticker: "KXBTCD-X-T1".into(), event: "KXBTCD-X".into(), title: "t".into(), yes_bid: Some(bid), yes_ask: Some(ask), kind: "greater".into(), floor: None, cap: None, status: status.into(), result: result.into(), bid_size: 9.0, ask_size: 9.0, close: 0, shard: 0 }
     }
     fn bet(yes: bool) -> Bet {
         Bet { id: "a".into(), ticker: "KXBTCD-X-T1".into(), event: "E".into(), title: "t".into(), live: false, yes, price: 0.4, contracts: 3, p_raw: 0.7, p_used: 0.7, source: "s".into(), placed_at: 100, state: "resting".into(), order_id: None, filled: 0, won: None, pnl: None, resolved_at: None, kind: "forecast".into(), fee: 0.0, mid: None, decided_ms: 0 }
+    }
+
+    #[test]
+    fn moves_only_what_the_next_bets_need() {
+        let cash = |a, b| kalshi::Cash { total: a + b, pots: vec![(0, a), (2, b)] };
+        assert_eq!(top_up(&cash(6.4, 0.0), 2, 1.05), Some((0, 3.15)));
+        assert_eq!(top_up(&cash(6.4, 1.05), 2, 1.05), None);
+        assert_eq!(top_up(&cash(1.2, 0.0), 2, 1.05), Some((0, 1.05))); // the bet itself, even past half
+        assert_eq!(top_up(&cash(0.9, 0.0), 2, 1.05), None);
+        assert_eq!(top_up(&cash(0.2, 5.0), 0, 1.0), Some((2, 2.5)));
     }
 
     #[test]

@@ -83,8 +83,12 @@ pub async fn pass(d: &Desk<'_>, r: &mut Report) -> Result<String, String> {
         return Ok(why);
     }
     let orders = plan(bid, ask, x.p, (count(&x.market.ticker, true), count(&x.market.ticker, false)), cap);
-    if orders.iter().map(|o| o.1 * f64::from(o.2)).sum::<f64>() > cash {
+    let cost = orders.iter().map(|o| o.1 * f64::from(o.2)).sum::<f64>();
+    if cost > cash {
         return Ok(format!("not enough cash (${cash:.2})"));
+    }
+    if !events::ready(d, x.market.shard, cost).await? {
+        return Ok("cash is on its way inside Kalshi".into());
     }
     for (yes, price, contracts) in &orders {
         events::submit(d, &x.market, Order { kind: "maker", yes: *yes, price: *price, contracts: *contracts, p_raw: *price, p_used: *price, source: "Spread capture", take: None }, r).await?;

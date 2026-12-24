@@ -71,7 +71,7 @@ pub struct Engine {
     notes: RwLock<BTreeMap<&'static str, String>>,
     perps: RwLock<Vec<futures::Perp>>,
     /// Kalshi cash and when it was read, so a fast order does not wait for it.
-    cash: RwLock<Option<(i64, f64)>>,
+    cash: RwLock<Option<(i64, crate::feeds::kalshi::Cash)>>,
 }
 
 static ENGINE: OnceLock<Engine> = OnceLock::new();
@@ -124,10 +124,10 @@ impl Engine {
     pub fn set_perps(&self, p: Vec<futures::Perp>) {
         *write(&self.perps) = p;
     }
-    pub fn cash(&self) -> Option<f64> {
-        read(&self.cash).filter(|c| now_ms() - c.0 <= 3_000).map(|c| c.1)
+    pub fn cash(&self) -> Option<crate::feeds::kalshi::Cash> {
+        read(&self.cash).as_ref().filter(|c| now_ms() - c.0 <= 3_000).map(|c| c.1.clone())
     }
-    pub fn set_cash(&self, c: Option<f64>) {
+    pub fn set_cash(&self, c: Option<crate::feeds::kalshi::Cash>) {
         *write(&self.cash) = c.map(|c| (now_ms(), c));
     }
     pub fn note(&self, what: &'static str, text: impl Into<String>) {
@@ -551,6 +551,7 @@ mod tests {
         if let Ok(ms) = kalshi::open_markets(&db, "KXBTC15M").await {
             let bars: Vec<regime::Bar> = engine().live().bars.get("BTC").map(|b| b.iter().rev().take(30).copied().collect()).unwrap_or_default();
             let (spot, variance) = (engine().live().price(COINBASE, "BTC"), regime::gk_variance(&bars));
+            check("crypto pot", !ms.is_empty() && ms.iter().all(|m| m.shard == kalshi::CRYPTO_SHARD), format!("{:?}", ms.iter().map(|m| m.shard).collect::<Vec<_>>()));
             for m in &ms {
                 let p = spot.zip(variance).and_then(|(s, v)| crypto_lag_sniper::yes_chance(m, s, v / 60.0, m.close - now()));
                 println!("     15-minute model {p:?} against bid {:?} ask {:?}, {}s left, spot {spot:?} strike {:?}", m.yes_bid, m.yes_ask, m.close - now(), m.floor);

@@ -146,6 +146,10 @@ pub async fn take(d: &Desk<'_>, s: &Shot, r: &mut Report) -> Result<String, Stri
     if d.live && f64::from(n) * ask > cash {
         return Ok(format!("needs ${:.2}, ${cash:.2} available", f64::from(n) * ask));
     }
+    // The fee is paid from the same pot.
+    if !events::ready(d, m.shard, f64::from(n) * ask + gate::taker_fee(ask, n, 1.0)).await? {
+        return Ok("cash is on its way inside Kalshi".into());
+    }
     let source = if d.live { "Live exchange price against the strike".to_string() } else { format!("Live exchange price against the strike; {}", crate::grades::CHECKED) };
     let b = events::submit(d, m, Order { kind, yes, price: ask, contracts: n, p_raw, p_used: p, source: &source, take: Some(false) }, r).await?;
     Ok(format!("{} {}×: {}", if d.live { "real" } else { "paper" }, b.contracts, b.state))
@@ -202,7 +206,17 @@ async fn arm(db: &Path, shelf: &mut Shelf) -> Result<String, String> {
     let desk = engine().desk(db);
     let warm = async {
         if let Some(d) = desk.as_ref().filter(|d| d.live) {
-            let _ = events::funds(d, &[]).await; // cash is known before it is needed
+            // Cash is known, and in the right pot, before a price is worth taking.
+            let Ok((_, total)) = events::funds(d, &[]).await else { return };
+            let Ok(bets) = events::all(db) else { return };
+            let stake = RULES.iter().filter_map(|r| crate::grades::grade(r.kind, &bets).stake(total).ok()).fold(0.0, f64::max);
+            // Never make the price reading wait for an order in progress.
+            let free = events::LOCK.try_lock();
+            if stake > 0.0 && free.is_ok() {
+                if let Err(e) = events::ready(d, kalshi::CRYPTO_SHARD, stake + 0.05).await {
+                    engine().note("pot", e);
+                }
+            }
         }
     };
     let (fresh, _) = tokio::join!(kalshi::quotes_now(&stale), warm);
@@ -263,7 +277,7 @@ mod tests {
         for i in 0..40 {
             l.trade("BTC", at - (39 - i) * 60_000, 100.5 + 0.02 * (i % 2) as f64, 1.0);
         }
-        let m = Market { ticker: "KXBTC15M-X".into(), event: "E".into(), title: String::new(), yes_bid: Some(0.6), yes_ask: Some(0.7), kind: "greater_or_equal".into(), floor: Some(100.0), cap: None, status: "active".into(), result: String::new(), bid_size: 5.0, ask_size: 5.0, close: at / 1000 + 120 };
+        let m = Market { ticker: "KXBTC15M-X".into(), event: "E".into(), title: String::new(), yes_bid: Some(0.6), yes_ask: Some(0.7), kind: "greater_or_equal".into(), floor: Some(100.0), cap: None, status: "active".into(), result: String::new(), bid_size: 5.0, ask_size: 5.0, close: at / 1000 + 120, shard: 0 };
         let mut a = Armed { contracts: vec![Watched { market: m, coin: "BTC", read_ms: at }], trust: 1.0, hurdle: 0.0 };
         let shots = look(&a, &l, at);
         assert!(shots.iter().any(|x| x.kind == "lag") && shots.iter().all(|x| x.yes && x.p > 0.95));
@@ -275,7 +289,7 @@ mod tests {
 
     #[test]
     fn takes_only_clear_mispricings() {
-        let m = |bid, ask| Market { ticker: "KXBTC15M-X".into(), event: "E".into(), title: String::new(), yes_bid: Some(bid), yes_ask: Some(ask), kind: "greater_or_equal".into(), floor: Some(100.0), cap: None, status: "active".into(), result: String::new(), bid_size: 5.0, ask_size: 5.0, close: 0 };
+        let m = |bid, ask| Market { ticker: "KXBTC15M-X".into(), event: "E".into(), title: String::new(), yes_bid: Some(bid), yes_ask: Some(ask), kind: "greater_or_equal".into(), floor: Some(100.0), cap: None, status: "active".into(), result: String::new(), bid_size: 5.0, ask_size: 5.0, close: 0, shard: 0 };
         assert_eq!(choose(&m(0.60, 0.70), 0.92, 0.0, &RULES[0]), Some((true, 0.92, 0.70)));
         assert_eq!(choose(&m(0.60, 0.70), 0.86, 0.0, &RULES[0]), None);
         assert_eq!(choose(&m(0.70, 0.78), 0.95, 0.0, &RULES[0]), None);
@@ -286,7 +300,7 @@ mod tests {
 
     #[test]
     fn a_refused_request_does_not_lose_a_contract() {
-        let m = |t: &str, close| Market { ticker: t.into(), event: "E".into(), title: String::new(), yes_bid: Some(0.4), yes_ask: Some(0.5), kind: "greater".into(), floor: Some(1.0), cap: None, status: "active".into(), result: String::new(), bid_size: 1.0, ask_size: 1.0, close };
+        let m = |t: &str, close| Market { ticker: t.into(), event: "E".into(), title: String::new(), yes_bid: Some(0.4), yes_ask: Some(0.5), kind: "greater".into(), floor: Some(1.0), cap: None, status: "active".into(), result: String::new(), bid_size: 1.0, ask_size: 1.0, close, shard: 0 };
         let mut s = Shelf { close: 900, ..Default::default() };
         s.add(vec![m("KXBTC15M-A", 900), m("KXBTC15M-B", 1800)], "BTC", 1);
         assert!(s.has("KXBTC15M") && !s.has("KXBTC") && s.found.len() == 1);
