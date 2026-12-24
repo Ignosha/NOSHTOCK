@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 import numpy as np
 from common import *
 DAYS = 14
-end = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
+end = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1+int(__import__("os").environ.get("BACK","0")))
 start = end - timedelta(days=DAYS)
 S0 = int(start.timestamp()); N = DAYS*86400
 async def klines(x, net, coin):
