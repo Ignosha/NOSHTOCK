@@ -2,22 +2,10 @@ name: Kalshi lab
 on: { push: { branches: ["claude/kalshi-lab"] } }
 permissions: { contents: read, actions: read }
 jobs:
-  read:
-    strategy: { fail-fast: false, matrix: { coin: [BTC, ETH, SOL, XRP], part: [0, 1, 2, 3], back: [0, 14, 28] } }
-    runs-on: ubuntu-24.04
-    env: { BACK: "${{ matrix.back }}" }
-    steps:
-      - uses: actions/checkout@v4
-      - run: python3 -m venv v && v/bin/pip install -q aiohttp numpy && cd lab && timeout 9000 ../v/bin/python -u crypto.py ${{ matrix.coin }} ${{ matrix.part }} 4
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: "rows-${{ matrix.coin }}-${{ matrix.part }}-${{ matrix.back }}", path: /tmp/rows-*.pkl }
-  report:
-    needs: read
-    if: always()
+  maker:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { path: /tmp/rows }
-      - run: python3 -m venv v && v/bin/pip install -q aiohttp numpy && cd lab && ../v/bin/python -u confirm.py
+        with: { path: /tmp/rows, run-id: 51585873096, github-token: "${{ github.token }}" }
+      - run: python3 -m venv v && v/bin/pip install -q aiohttp numpy && cd lab && ../v/bin/python -u maker.py
