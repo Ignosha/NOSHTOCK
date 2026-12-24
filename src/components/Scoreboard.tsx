@@ -1,0 +1,26 @@
+import { Section, fmt } from "./ui";
+import type { Grade } from "../lib/events";
+import { NAMES } from "../lib/agent/report";
+
+const STAGE: Record<Grade["stage"], { word: string; cls: string }> = {
+  proven: { word: "Proven · real money", cls: "v-GO" },
+  trial: { word: "Trial · $1 real bets", cls: "v-HOLD" },
+  paper: { word: "Paper only", cls: "" },
+  stopped: { word: "Stopped", cls: "v-NO-GO" },
+};
+
+/** Which strategies have earned real money. The rules are in src-tauri/src/grades.rs. */
+export default function Scoreboard({ grades }: { grades: Grade[] }) {
+  return (
+    <Section title="Which strategies earn real money">
+      <p className="muted">Every strategy runs on paper beside the real one. Paper counts a bet only if the price was still there a second later. A strategy gets bigger real bets after 20 results with a clear profit, and loses its real money when real bets lose.</p>
+      {!grades.length && <div className="empty">No results yet.</div>}
+      {grades.map((g) => (
+        <div className="line" key={g.kind}>
+          <span><strong>{NAMES[g.kind] ?? g.kind}</strong> <span className={STAGE[g.stage].cls}>{STAGE[g.stage].word}</span><br /><span className="faint">{g.why}{g.stage === "proven" ? ` · up to ${(g.fraction * 100).toFixed(0)}% of the account a bet` : ""}</span></span>
+          <span className="num">real {g.real_won}/{g.real_bets} {fmt.usd(g.real_pnl)} · paper {g.paper_won}/{g.paper_bets} · {(g.average * 100).toFixed(0)}% a bet</span>
+        </div>
+      ))}
+    </Section>
+  );
+}

@@ -34,6 +34,8 @@ export interface Settings {
   autoUpdate: boolean;
   /** Claude chats on this account may read this app, pause it and suggest trades. */
   chatLink: boolean;
+  /** Where phone messages go; empty while the phone link is off. */
+  phoneTopic: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -59,6 +61,7 @@ export const DEFAULT_SETTINGS: Settings = {
   driver: "noshx",
   autoUpdate: true,
   chatLink: true,
+  phoneTopic: "",
 };
 
 const K = {
@@ -70,6 +73,7 @@ const K = {
   session: "noshtock.session",
   owner: "noshtock.owner",
   dayStart: "noshtock.dayStart",
+  report: "noshtock.lastReport",
 };
 
 /** How the person entered the desk. Robinhood sign-in happens on Robinhood's own page (OAuth); the desk never sees a password. */
@@ -104,8 +108,10 @@ export interface Owner {
 }
 
 export const store = {
-  dayStart: (): { day: string; total: number } | null => read(K.dayStart, null as { day: string; total: number } | null),
-  saveDayStart: (d: { day: string; total: number }) => localStorage.setItem(K.dayStart, JSON.stringify(d)),
+  dayStart: (): { day: string; total: number; stopped: boolean } | null => { const d = read(K.dayStart, { day: "", total: 0, stopped: false }); return d.day ? d : null; },
+  saveDayStart: (d: { day: string; total: number; stopped: boolean }) => localStorage.setItem(K.dayStart, JSON.stringify(d)),
+  lastReport: (): string => localStorage.getItem(K.report) ?? "",
+  saveLastReport: (day: string) => localStorage.setItem(K.report, day),
   owner: (): Owner => read(K.owner, { pausedUntil: 0, keep: [] as string[] }),
   saveOwner: (o: Owner) => localStorage.setItem(K.owner, JSON.stringify(o)),
   keep(symbol: string, on: boolean) {
@@ -161,7 +167,7 @@ export const store = {
   saveDay(scope: string, d: { date: string; startEquity: number | null; trades: number }) {
     localStorage.setItem(K.day + '.' + scope, JSON.stringify(d));
   },
-  snapshots(): { t: number; equity: number; venue: Venue }[] {
+  snapshots(): { t: number; equity: number; venue: Venue | "combined" }[] {
     try {
       const rows = JSON.parse(localStorage.getItem(K.snapshots) ?? "[]");
       return Array.isArray(rows) ? rows.filter(r => r && Number.isFinite(r.t) && Number.isFinite(r.equity)) : [];
@@ -169,10 +175,10 @@ export const store = {
       return [];
     }
   },
-  addSnapshot(equity: number, venue: Venue) {
+  addSnapshot(equity: number, venue: Venue | "combined") {
     const s = store.snapshots();
-    const last = s.at(-1);
-    if (last && Date.now() - last.t < 60_000 && last.venue === venue) return;
+    const last = s.findLast((x) => x.venue === venue);
+    if (last && Date.now() - last.t < 60_000) return;
     s.push({ t: Date.now(), equity, venue });
     localStorage.setItem(K.snapshots, JSON.stringify(s.slice(-5000)));
   },

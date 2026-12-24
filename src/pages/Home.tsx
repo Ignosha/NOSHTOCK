@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { Nav } from "../App";
 import { LineChart, Spark } from "../components/Chart";
 import { Fresh, Reveal, Roll, Section, Stamp, Unfilled, fmt, tone, useAsync } from "../components/ui";
-import { readAccount } from "../lib/desk";
+import { readWallet } from "../lib/wallet";
 import { getQuotes, getSeries } from "../lib/market/yahoo";
 import { nativeLedger, isDesktop } from "../lib/native";
 import { store } from "../lib/settings";
@@ -183,7 +183,9 @@ export default function Home({ go }: { go: Nav }) {
     const timer = window.setTimeout(() => setExtras(true), 650);
     return () => window.clearTimeout(timer);
   }, []);
-  const acct = useAsync(() => readAccount(), [], 15_000);
+  const whole = useAsync(() => readWallet(), [], 15_000);
+  const acct = { data: whole.data?.robinhood, error: whole.error, at: whole.at };
+  const kalshi = whole.data?.kalshi ?? null;
   const [range, setRange] = useState<RangeKey>("1D");
   const spy = useAsync(() => getSeries("SPY", range), [range], 15_000);
   const decisions = useAsync(
@@ -202,13 +204,14 @@ export default function Home({ go }: { go: Nav }) {
   const [hover, setHover] = useState<{ t: number; v: number } | null>(null);
 
   const venue = store.settings().venue;
-  const equity = acct.data?.equity ?? null;
+  const equity = kalshi ? whole.data!.total : acct.data?.equity ?? null;
+  const curve = kalshi ? "combined" : venue;
   const snaps = useMemo(() => {
-    const all = store.snapshots().filter((s) => s.venue === venue);
+    const all = store.snapshots().filter((s) => s.venue === curve);
     const from = range === "YTD" ? new Date(new Date().getFullYear(), 0, 1).getTime() : Date.now() - RANGE_MS[range];
     return all.filter((s) => s.t >= from);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [venue, range, acct.at]);
+  }, [curve, range, acct.at]);
   const useSnaps = snaps.length >= 2;
   const points = useSnaps ? snaps.map((s) => ({ t: s.t, v: s.equity })) : null;
   const startV = points?.[0].v ?? null;
@@ -227,7 +230,7 @@ export default function Home({ go }: { go: Nav }) {
       <div className="stack" style={{ gap: 28 }}>
         <div className="hero">
           <div className="aurora soft" aria-hidden />
-          <div className="label">{venue === "paper" ? "Paper account · live prices" : "Robinhood agentic account · live"}</div>
+          <div className="label">{venue === "paper" ? "Paper account · live prices" : kalshi ? "Robinhood and Kalshi together · live" : "Robinhood agentic account · live"}</div>
           {acct.error ? (
             <Unfilled why={acct.error} />
           ) : (
@@ -242,6 +245,14 @@ export default function Home({ go }: { go: Nav }) {
                   </>
                 )}
               </div>
+              {kalshi && (
+                <div className="row num" style={{ gap: 18, flexWrap: "wrap", marginTop: 8 }}>
+                  <span>Robinhood {fmt.usd(acct.data?.equity ?? null)}</span>
+                  <span>Kalshi {fmt.usd(kalshi.total)}</span>
+                  <span className="faint">{fmt.usd(kalshi.cash)} cash, {kalshi.bets.length} open bet{kalshi.bets.length === 1 ? "" : "s"} at cost {fmt.usd(kalshi.open)}</span>
+                </div>
+              )}
+              {!kalshi && venue === "robinhood" && whole.data?.why && <div className="faint">Kalshi is not included: {whole.data.why}</div>}
               {acct.data && <Fresh at={acct.data.readAt} source={venue === "paper" ? "Marked at Yahoo Finance quotes" : "Robinhood"} staleAfter={90_000} />}
             </>
           )}

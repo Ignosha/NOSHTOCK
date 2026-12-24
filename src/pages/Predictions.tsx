@@ -2,9 +2,9 @@ import { Section, Unfilled, fmt, useAsync } from "../components/ui";
 import { eventsLive, eventsState, macroData } from "../lib/events";
 import { store } from "../lib/settings";
 import DeskTelemetry from "../components/DeskTelemetry";
-import IncentiveTracker from "../components/IncentiveTracker";
 import SecondOpinion from "../components/SecondOpinion";
 import OpportunityRadar from "../components/OpportunityRadar";
+import Scoreboard from "../components/Scoreboard";
 
 const pct = (x: number | null | undefined) => (x == null ? "—" : `${(x * 100).toFixed(0)}%`);
 
@@ -24,7 +24,7 @@ export default function Predictions() {
       </div>
       {st.error && <Unfilled why={String(st.error)} />}
       <OpportunityRadar />
-      <IncentiveTracker />
+      <Scoreboard grades={s?.grades ?? []} />
       <DeskTelemetry />
       <div className="grid cols-2">
         <Section title="Calibration" aside={<span className="faint">{s?.resolved ?? 0} resolved</span>}>

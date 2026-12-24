@@ -102,7 +102,7 @@ async function main() {
     }
     if (m?.id == null) continue;
     const { id, method, params } = m;
-    if (method === "initialize") reply(id, { protocolVersion: ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"].includes(params?.protocolVersion) ? params.protocolVersion : "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "noshtock-connect", version: "0.3.0" }, instructions: "Talks to the NOSHTOCK trading app on this computer. Start with noshtock_status. The tools that change something are only for what the person asks for in this chat. noshtock_suggest_trade never sends an order: the person approves it in the app, and the symbol, side and size must be their own choice." });
+    if (method === "initialize") reply(id, { protocolVersion: ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"].includes(params?.protocolVersion) ? params.protocolVersion : "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "noshtock-connect", version: "0.4.0" }, instructions: "Talks to the NOSHTOCK trading app on this computer. Start with noshtock_status. The tools that change something are only for what the person asks for in this chat. noshtock_suggest_trade never sends an order: the person approves it in the app, and the symbol, side and size must be their own choice." });
     else if (method === "ping") reply(id, {});
     else if (method === "tools/list") reply(id, { tools: [tool, ...desk] });
     else if (method === "tools/call" && params?.name === tool.name) {

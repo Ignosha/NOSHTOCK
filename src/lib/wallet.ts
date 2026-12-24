@@ -1,6 +1,6 @@
 /** Robinhood and Kalshi as one account. Money cannot move between them, but risk is judged on the total. */
 import { readAccount, type AccountView } from "./desk";
-import { eventsLive, kalshiWallet, type KalshiWallet } from "./events";
+import { kalshiWallet, type KalshiWallet } from "./events";
 import { store } from "./settings";
 
 export interface Wallet {
@@ -26,18 +26,16 @@ export async function readWallet(account?: AccountView): Promise<Wallet> {
   }
 }
 
-export interface DayStart { day: string; total: number }
+export interface DayStart { day: string; total: number; stopped: boolean }
 
 /** Today's opening total, kept from the first reading of the day. */
 export function dayStart(total: number, now = new Date()): DayStart {
   const day = now.toLocaleDateString("en-CA", { timeZone: "America/New_York" });
   const was = store.dayStart();
   if (was?.day === day) return was;
-  const start = { day, total };
+  const start = { day, total, stopped: false };
   store.saveDayStart(start);
   return start;
 }
 
 export const lostTooMuch = (start: number, total: number): boolean => start > 0 && total <= start * (1 - DAY_LOSS);
-
-export { eventsLive };

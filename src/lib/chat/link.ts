@@ -9,6 +9,8 @@ import { computeSignal } from "../quant/signals";
 import { robinhood } from "../broker/robinhood";
 import { store } from "../settings";
 import { updater } from "../updater";
+import { buildReport } from "../agent/report";
+import { readWallet } from "../wallet";
 import { CHAT_TOOLS, mcpList } from "./spec";
 
 const MAX_REPLY = 40_000;
@@ -57,6 +59,7 @@ const run: Record<string, (a: any) => Promise<unknown>> = {
       buyingPausedUntil: o.pausedUntil > Date.now() ? at(o.pausedUntil) : null,
       neverSellByItself: o.keep,
       robinhood: robinhood.state,
+      wholeAccount: await readWallet().then((w) => ({ total: w.total, robinhood: w.robinhood.equity, kalshi: w.kalshi ? { cash: w.kalshi.cash, openBetsAtCost: w.kalshi.open } : w.why, startedToday: store.dayStart()?.total ?? null }), failed),
       account: await account().catch(failed),
       bitcoinPlan: autopilot.cryptoNote() || null,
       waitingForApproval: waiting(),
@@ -69,10 +72,12 @@ const run: Record<string, (a: any) => Promise<unknown>> = {
     const p = store.policy();
     return {
       settings: { contracts: p.events, contractsRealMoney: p.eventsLive, futures: p.futures, futuresRealMoney: p.futuresLive },
-      contracts: "bets" in bets ? { ...bets, bets: bets.bets.slice(-25) } : bets,
+      contracts: "bets" in bets ? { openReal: bets.bets.filter((b) => b.live && b.won == null && b.state !== "cancelled"), newestReal: bets.bets.filter((b) => b.live).slice(0, 25), newestPaper: bets.bets.filter((b) => !b.live).slice(0, 15), realResult: bets.live_pnl, strategies: bets.grades } : bets,
+      recentChances: "opportunities" in e ? e.opportunities.slice(0, 20) : null,
       futures: "futures" in e ? { positions: e.futures, stopped: e.halted, notes: e.notes } : e,
     };
   },
+  noshtock_report: async () => buildReport(),
   async noshtock_view({ symbol }) {
     const sym = symbol.toUpperCase();
     const [d, spy, q] = await Promise.all([getDaily(sym, "2y"), getDaily("SPY", "2y").catch(() => null), getQuote(sym)]);

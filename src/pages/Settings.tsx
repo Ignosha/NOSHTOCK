@@ -12,6 +12,7 @@ import { DEFAULT_POLICY, SMALL_ACCOUNT_LIMITS, type Policy } from "../lib/gate/p
 import { claudeCli, isDesktop, openExternal, secrets } from "../lib/native";
 import { store, type Settings as S } from "../lib/settings";
 import { updater } from "../lib/updater";
+import { newTopic, tellPhone } from "../lib/phone";
 import { autopilot } from "../lib/agent/autopilot";
 
 type Field = { k: keyof Policy; label: string; kind: "pct" | "usd" | "num" | "bool" | "list"; help?: string };
@@ -424,6 +425,36 @@ function ChatPanel({ s, save }: { s: S; save: (p: Partial<S>) => void }) {
   );
 }
 
+function PhonePanel({ s, save }: { s: S; save: (p: Partial<S>) => void }) {
+  const [msg, setMsg] = useState("");
+  const test = () => { setMsg("Sending…"); tellPhone("NOSHTOCK", "Your phone is connected.").then(() => setMsg("Sent. It should be on your phone now."), (e) => setMsg(String((e as Error).message ?? e))); };
+  return (
+    <Section title="Phone">
+      {s.phoneTopic ? (
+        <>
+          <ol className="muted">
+            <li>Install the free app <strong>ntfy</strong> on your phone. It needs no account.</li>
+            <li>In it, add a subscription with this exact name: <strong className="mono" style={{ userSelect: "text" }}>{s.phoneTopic}</strong></li>
+            <li>Press Send a test here.</li>
+          </ol>
+          <p className="faint">Keep that name to yourself: anyone who has it can read these messages and press Approve. Messages pass through ntfy.sh. They hold trades and results, never account numbers or sign-ins.</p>
+          <div className="row">
+            <button className="btn sm" onClick={test}>Send a test</button>
+            <button className="btn sm" onClick={() => save({ phoneTopic: newTopic() })}>New name</button>
+            <button className="btn sm" onClick={() => save({ phoneTopic: "" })}>Turn off</button>
+          </div>
+          {msg && <p role="status">{msg}</p>}
+        </>
+      ) : (
+        <>
+          <p className="muted">Get the daily report on your phone, and approve suggested trades from there.</p>
+          <button className="btn sm" disabled={!isDesktop()} onClick={() => save({ phoneTopic: newTopic() })}>Connect my phone</button>
+        </>
+      )}
+    </Section>
+  );
+}
+
 export default function Settings() {
   const [s, setS] = useState(store.settings());
   const save = (patch: Partial<S>) => {
@@ -446,6 +477,7 @@ export default function Settings() {
       <RobinhoodPanel s={s} save={save} />
       <UpdatesPanel s={s} save={save} />
       <ChatPanel s={s} save={save} />
+      <PhonePanel s={s} save={save} />
       <Section title="Venue">
         <strong>{s.venue==="paper" ? "Paper" : "Live · Robinhood"}</strong>
         {s.venue==="robinhood" && <button className="btn sm" onClick={()=>save({venue:"paper",autonomy:"observe"})}>Switch to Paper</button>}

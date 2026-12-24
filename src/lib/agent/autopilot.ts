@@ -13,6 +13,9 @@
  *        propose   → queue for a person to approve
  *        autopilot → send GO orders; HOLD and NO-GO are never sent
  */
+import { dailyReport } from "./report";
+import { phoneAnswers, phoneOn, readAnswer, tellPhone } from "../phone";
+import { dayStart, lostTooMuch, readWallet } from "../wallet";
 import { buildDossier, forAnalyst } from "./dossier";
 import type { Proposal } from "./analyst";
 import { applyReview, FREE_AI, secondOpinion } from "./local";
@@ -666,6 +669,44 @@ async function newsBuyPass(acct: AccountView, policy: Policy) {
 }
 
 /** Between cycles: check for reasons to sell, then for confirmed news. No AI research. */
+/** Both accounts judged together: a bad day on one stops buying on the other. */
+async function wholeAccount(): Promise<void> {
+  if (store.settings().venue !== "robinhood" || !store.policy().eventsLive) return;
+  const w = await readWallet();
+  if (w.total == null) return;
+  store.addSnapshot(w.total, "combined");
+  const start = dayStart(w.total);
+  if (start.stopped || !lostTooMuch(start.total, w.total)) return;
+  store.saveDayStart({ ...start, stopped: true });
+  const midnight = new Date();
+  midnight.setHours(24, 0, 0, 0);
+  store.saveOwner({ ...store.owner(), pausedUntil: Math.max(store.owner().pausedUntil, midnight.getTime()) });
+  const text = `Robinhood and Kalshi together are down from $${start.total.toFixed(2)} to $${w.total.toFixed(2)} today. Buying is paused until tomorrow.`;
+  say("warn", text);
+  await renew();
+  await nativeLedger.append({ kind: "day-stop", from: start.total, to: w.total });
+  await notify("NOSHTOCK", text);
+  await tellPhone("Buying is paused", text);
+}
+
+let askedPhone = 0;
+/** Approve and Reject pressed on the phone. Asked only while something is waiting. */
+async function phonePass(): Promise<void> {
+  const waiting = queue.filter((q) => q.chat && q.status === "pending");
+  if (!phoneOn() || !waiting.length || Date.now() - askedPhone < 15_000) return;
+  askedPhone = Date.now();
+  const oldest = Math.min(...waiting.map((q) => q.createdAt));
+  for (const text of await phoneAnswers(Math.floor(oldest / 1000))) {
+    const a = readAnswer(text);
+    const item = a && queue.find((q) => q.id === a.id && q.status === "pending");
+    if (!a || !item) continue;
+    if (!a.yes) autopilot.reject(a.id);
+    else await autopilot.approve(a.id, false);
+    const i = item.prepared.decision.intent;
+    await tellPhone(`${i.side === "buy" ? "Buy" : "Sell"} ${i.symbol}`, a.yes ? item.note : "Rejected.");
+  }
+}
+
 async function guardPass(): Promise<void> {
   if (store.killSwitch() || exiting || testing) return;
   if (busy) {
@@ -843,10 +884,17 @@ export async function submitProposal(pr: Proposal, quantity?: number): Promise<{
 }
 
 /** Run whatever is due. Called by our own timer and by the engine, which keeps time when the window is hidden. */
+let nextWhole = 0;
 function beat() {
   if (!timer) return;
   void watchBreakouts();
+  void phonePass().catch((e) => say("warn", (e as Error).message));
   const now = Date.now();
+  // On its own clock: a cycle every 5 minutes would otherwise always go first.
+  if (now >= nextWhole) {
+    nextWhole = now + 5 * 60_000;
+    void wholeAccount().catch((e) => say("warn", `Whole account: ${(e as Error).message}`)).then(dailyReport).catch((e) => say("warn", `Daily report: ${(e as Error).message}`));
+  }
   if (now >= nextCycle && !busy) {
     nextCycle = now + Math.max(5, store.settings().cycleMinutes) * 60_000;
     nextGuard = now + 5 * 60_000;
@@ -938,6 +986,10 @@ export const autopilot = {
     };
     queue = [item, ...queue].slice(0, 200);
     emit();
+    if (!no) {
+      const what = `${t.side === "buy" ? "Buy" : "Sell"} $${(quantity * q.price).toFixed(2)} of ${t.symbol}`;
+      await tellPhone(`${what}?`, `${t.reason}\nRisk rules: ${d.verdict}. It lapses in 24 hours.`, [{ label: "Approve", says: `approve ${item.id}` }, { label: "Reject", says: `reject ${item.id}` }]).catch((e) => say("warn", (e as Error).message));
+    }
     return item;
   },
   async approve(id: string, override: boolean) {

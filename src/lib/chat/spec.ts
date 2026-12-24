@@ -38,7 +38,14 @@ export const CHAT_TOOLS: ChatTool[] = [
     name: "noshtock_kalshi",
     title: "See Kalshi bets and futures",
     changes: false,
-    description: "NOSHTOCK's Kalshi side: contracts and futures positions, real or paper, results so far, and why it is or is not trading them.",
+    description: "NOSHTOCK's Kalshi side: open and recent bets (newest first), every strategy with its stage (trial, proven, paper, stopped) and record, chances seen in the last minutes and what happened to each, and why futures are or are not trading.",
+    schema: z.object({}),
+  },
+  {
+    name: "noshtock_report",
+    title: "Get today's results",
+    changes: false,
+    description: "Today in plain words: Robinhood and Kalshi together, real bets settled, and each strategy's real and paper record. Good for 'how did I do today?'.",
     schema: z.object({}),
   },
   {

@@ -29,6 +29,7 @@ pub mod events;
 pub mod feeds;
 pub mod gate;
 pub mod grades;
+pub mod phone;
 pub mod host;
 pub mod ledger;
 pub mod ownership;
@@ -639,6 +640,8 @@ pub fn run() {
             events_propose,
             events_state,
             kalshi_wallet,
+            phone::phone_send,
+            phone::phone_answers,
             event_markets,
             kalshi_check,
             opencode_models,
