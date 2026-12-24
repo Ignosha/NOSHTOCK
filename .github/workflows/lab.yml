@@ -1,22 +1,13 @@
 name: Kalshi lab
-on: { push: { branches: ["claude/kalshi-lab"] } }
+on: { push: { branches: ["claude/kalshi-lab-weather"] } }
 permissions: { contents: read }
 jobs:
-  read:
-    strategy: { fail-fast: false, matrix: { coin: [BTC, ETH, SOL, XRP] } }
+  weather2:
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
-      - run: python3 -m venv v && v/bin/pip install -q aiohttp numpy && cd lab && ../v/bin/python -u crypto.py ${{ matrix.coin }}
+      - run: python3 -m venv v && v/bin/pip install -q aiohttp numpy tzdata && cd lab && ../v/bin/python -u weather2.py
       - uses: actions/upload-artifact@v4
-        with: { name: "rows-${{ matrix.coin }}", path: /tmp/rows-*.pkl }
-  report:
-    needs: read
-    if: always()
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: { path: /tmp/rows }
-      - run: python3 -m venv v && v/bin/pip install -q aiohttp numpy && cd lab && ../v/bin/python -u crypto.py report
+        if: always()
+        with: { name: weather2, path: /tmp/weather2.pkl }
