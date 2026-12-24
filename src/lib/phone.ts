@@ -6,8 +6,8 @@ import { store } from "./settings";
 const LETTERS = "abcdefghijklmnopqrstuvwxyz234567";
 
 /** 80 random bits: it cannot be guessed, and is short enough to type. */
-export function newTopic(random: (n: Uint8Array) => Uint8Array = (n) => crypto.getRandomValues(n)): string {
-  return `noshtock-${[...random(new Uint8Array(16))].map((b) => LETTERS[b % 32]).join("")}`;
+export function newTopic(): string {
+  return `noshtock-${[...crypto.getRandomValues(new Uint8Array(16))].map((b) => LETTERS[b % 32]).join("")}`;
 }
 
 export const phoneOn = (): boolean => isDesktop() && !!store.settings().phoneTopic;

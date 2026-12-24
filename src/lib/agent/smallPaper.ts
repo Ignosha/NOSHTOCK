@@ -4,7 +4,8 @@
  * Real live prices, no real money: tested by hand on past prices, most of these
  * stocks lost, so they must first beat simply holding SPY over the same days.
  */
-import { getQuote, sessionOpen, type Quote } from "../market/yahoo";
+import { getQuote, sessionOpen } from "../market/yahoo";
+import type { Quote } from "../market/types";
 import { sweep } from "./sweep";
 
 export interface SmallTrade { symbol: string; at: number; entry: number; spy: number; mark: number; closed: number | null; result: number | null; spyResult: number | null }
