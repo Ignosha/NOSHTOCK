@@ -1,34 +1,44 @@
-import { Section, fmt } from "./ui";
-import type { Grade } from "../lib/events";
+import { Section, fmt, useAsync } from "./ui";
+import { eventsState, type Grade } from "../lib/events";
 import { NAMES } from "../lib/agent/report";
-import { smallRecord } from "../lib/agent/smallPaper";
+import { paperRecords } from "../lib/agent/paperDesk";
 
 const STAGE: Record<Grade["stage"], { word: string; cls: string }> = {
-  proven: { word: "Proven · real money", cls: "v-GO" },
-  trial: { word: "Trial · $1 real bets", cls: "v-HOLD" },
+  proven: { word: "Real money, sized by results", cls: "v-GO" },
+  trial: { word: "Real money, $1 bets", cls: "v-HOLD" },
   paper: { word: "Paper only", cls: "" },
-  stopped: { word: "Stopped", cls: "v-NO-GO" },
+  stopped: { word: "Real money stopped", cls: "v-NO-GO" },
 };
 
-/** Which strategies have earned real money. The rules are in src-tauri/src/grades.rs. */
-export default function Scoreboard({ grades }: { grades: Grade[] }) {
-  const small = smallRecord();
+/** Every strategy with its real and its paper results. The rules are in src-tauri/src/grades.rs. */
+export default function Scoreboard() {
+  const s = useAsync(() => eventsState(), [], 15_000);
+  const desk = paperRecords();
+  const grades = s.data?.grades ?? [];
   return (
-    <Section title="Which strategies earn real money">
-      <p className="muted">Every strategy runs on paper beside the real one. Paper counts a bet only if the price was still there a second later. Clear paper profits earn $1 real bets. Twenty real results with a clear profit earn bigger ones. Losing real money ends it.</p>
-      {!grades.length && <div className="empty">No results yet.</div>}
+    <Section title="Real and paper, side by side">
+      <p className="muted">Paper runs beside the real account on the same live prices. A Kalshi strategy earns $1 real bets with clear paper profits, and bigger ones with 20 real results. Losing real money ends it.</p>
+      <div className="line faint"><span>Strategy</span><span style={{ display: "flex", gap: 24 }}><span style={{ width: 130, textAlign: "right" }}>Real</span><span style={{ width: 130, textAlign: "right" }}>Paper</span></span></div>
+      {s.error && <div className="faint">Kalshi results: {s.error}</div>}
       {grades.map((g) => (
-        <div className="line" key={g.kind}>
-          <span><strong>{NAMES[g.kind] ?? g.kind}</strong> <span className={STAGE[g.stage].cls}>{STAGE[g.stage].word}</span><br /><span className="faint">{g.why}{g.stage === "proven" ? ` · up to ${(g.fraction * 100).toFixed(0)}% of the account a bet` : ""}</span></span>
-          <span className="num">real {g.real_won}/{g.real_bets} {fmt.usd(g.real_pnl)} · paper {g.paper_won}/{g.paper_bets} · {(g.average * 100).toFixed(0)}% a bet</span>
-        </div>
+        <Row key={g.kind} name={NAMES[g.kind] ?? g.kind} tag={STAGE[g.stage]} why={g.why}
+          real={g.real_bets ? `${fmt.usd(g.real_pnl)} · ${g.real_won}/${g.real_bets} won` : g.stage === "paper" ? "off" : "none yet"}
+          paper={g.paper_bets ? `${g.paper_won}/${g.paper_bets} won` : "none yet"} />
       ))}
-      {small.open + small.closed > 0 && (
-        <div className="line">
-          <span><strong>Small companies</strong> Paper only<br /><span className="faint">{small.proven ? "Beating SPY clearly on paper" : "Must beat holding SPY over 30 trades"}</span></span>
-          <span className="num">{small.open} open · paper {small.won}/{small.closed} · {fmt.pct(small.average)} a trade · {fmt.pct(small.overSpy)} against SPY</span>
-        </div>
-      )}
+      {desk.map((d) => (
+        <Row key={d.kind} name={d.name} tag={STAGE.paper}
+          why={d.closed ? `${fmt.pct(d.average)} a trade, ${fmt.pct(d.overSpy)} ${d.kind === "breakout" ? "against holding cash" : "against holding SPY"}` : "Must win clearly over 30 trades"}
+          real="off" paper={d.open + d.closed ? `${fmt.usd(d.pnl)} · ${d.won}/${d.closed} won, ${d.open} open` : "none yet"} />
+      ))}
     </Section>
+  );
+}
+
+function Row({ name, tag, why, real, paper }: { name: string; tag: { word: string; cls: string }; why: string; real: string; paper: string }) {
+  return (
+    <div className="line">
+      <span><strong>{name}</strong> <span className={tag.cls}>{tag.word}</span><br /><span className="faint">{why}</span></span>
+      <span className="num" style={{ display: "flex", gap: 24, textAlign: "right" }}><span style={{ width: 130 }}>{real}</span><span style={{ width: 130 }}>{paper}</span></span>
+    </div>
   );
 }

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import Scoreboard from "../components/Scoreboard";
 import type { Nav } from "../App";
 import { LineChart, Spark } from "../components/Chart";
 import { Fresh, Reveal, Roll, Section, Stamp, Unfilled, fmt, tone, useAsync } from "../components/ui";
@@ -293,6 +294,8 @@ export default function Home({ go }: { go: Nav }) {
             <span className="kpi-v" style={{ fontSize: 15 }}>ACH · debit · Apple Pay →</span>
           </button>
         </div>
+
+        {isDesktop() && <Scoreboard />}
 
         <Section title="Market pulse" aside={<span className="faint" style={{ fontSize: 12 }}>sector ETFs · today</span>}>
           <div className="pulse-grid">

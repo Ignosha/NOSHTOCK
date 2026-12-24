@@ -24,7 +24,7 @@ export default function Predictions() {
       </div>
       {st.error && <Unfilled why={String(st.error)} />}
       <OpportunityRadar />
-      <Scoreboard grades={s?.grades ?? []} />
+      <Scoreboard />
       <DeskTelemetry />
       <div className="grid cols-2">
         <Section title="Calibration" aside={<span className="faint">{s?.resolved ?? 0} resolved</span>}>

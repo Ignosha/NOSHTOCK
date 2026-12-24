@@ -40,7 +40,7 @@ it("writes a report once a day after the close", () => {
   const now = Date.UTC(2026, 11, 24, 22);
   const bet = (over: Partial<Bet>) => ({ live: true, filled: 3, won: true, pnl: 1.2, resolved_at: now / 1000 - 60, yes: false, title: "Chicago", ...over }) as Bet;
   const grade = { kind: "lag", stage: "trial", real_bets: 1, real_won: 1, real_pnl: 1.2, paper_bets: 0, paper_won: 0, average: 0.5 } as Grade;
-  const r = writeReport({ robinhood: account, kalshi, why: "", total: 19.94 }, 19, [bet({}), bet({ live: false, pnl: 99 }), bet({ resolved_at: 5 })], [grade], null, now);
+  const r = writeReport({ robinhood: account, kalshi, why: "", total: 19.94 }, 19, [bet({}), bet({ live: false, pnl: 99 }), bet({ resolved_at: 5 })], [grade], [], now);
   expect(r.title).toBe("NOSHTOCK today: +$0.94");
   expect(r.text).toContain("Real bets settled in 24 hours: 1, won 1, result +$1.20.");
   expect(r.text).not.toContain("99");
@@ -53,19 +53,25 @@ it("makes phone names nobody can guess and reads only plain answers", () => {
   for (const bad of ["approve", "approve all", "buy 0a1b2c3d", "approve 0a1b2c3d; rm"]) expect(readAnswer(bad)).toBeNull();
 });
 
-it("runs small companies on paper against SPY", async () => {
-  const { smallPass, smallRecord, smallTrades, step } = await import("../src/lib/agent/smallPaper");
+it("runs Robinhood strategies on paper beside the real account", async () => {
+  const { paperBreakout, paperPass, paperRecord, paperTrades, step } = await import("../src/lib/agent/paperDesk");
   const now = Date.UTC(2026, 11, 28, 16);
   let price = 10;
   const quote = async (symbol: string) => ({ symbol, price: symbol === "SPY" ? 700 : price, asOf: now, regularOpen: now - 1, regularClose: now + 3600_000 }) as never;
-  await smallPass(now, quote, () => ["AAA", "BBB"]);
-  expect(smallTrades().map((t) => t.symbol)).toEqual(["AAA", "BBB"]);
+  await paperPass(now, quote, { small: () => ["AAA", "BBB"], ranked: () => ["AAA"] });
+  expect(paperTrades().map((t) => `${t.kind} ${t.symbol}`)).toEqual(["small AAA", "small BBB", "ranked AAA"]);
+  paperBreakout("SOL-USD", 10, now);
+  paperBreakout("SOL-USD", 10, now);
+  expect(paperRecord("breakout")).toMatchObject({ open: 1, closed: 0 });
   price = 8;
-  await smallPass(now, quote, () => ["AAA"]); // both stopped, and not bought straight back
-  expect(smallRecord()).toMatchObject({ open: 0, closed: 2, won: 0, proven: false });
-  const t = { symbol: "A", at: now, entry: 10, spy: 700, mark: 10, closed: null, result: null, spyResult: null };
+  await paperPass(now, quote, { small: () => ["AAA"] }); // all stopped, and not bought straight back
+  expect(paperRecord("small")).toMatchObject({ open: 0, closed: 2, won: 0, proven: false });
+  expect(paperRecord("breakout").pnl).toBeLessThan(-0.2);
+  const t = { kind: "small" as const, symbol: "A", at: now, entry: 10, spy: 700, mark: 10, closed: null, result: null, spyResult: null };
   expect([step(t, 10, 700, now).closed, step(t, 14, 700, now).closed, step(t, 10, 700, now + 14 * 86_400_000).closed != null]).toEqual([null, now, true]);
   memory.clear();
-  await smallPass(now + 7200_000, quote, () => ["AAA"]); // market closed
-  expect(smallTrades()).toEqual([]);
+  await paperPass(now + 7200_000, quote, { small: () => ["AAA"] }); // market closed
+  expect(paperTrades()).toEqual([]);
+  memory.set("noshtock.small.v1", JSON.stringify([{ symbol: "OLD", at: now, entry: 1, spy: 700, mark: 1, closed: null }]));
+  expect(paperTrades()[0]!.kind).toBe("small");
 });

@@ -25,9 +25,9 @@ pub struct Rule {
     /// Tested on the 15-minute contracts only, so used only there.
     pub quarter: bool,
 }
-/// Measured on 2.8 million real trades in 5,296 settled 15-minute contracts,
-/// Dec 9 to 22, 2026. A big gap late on means the market knows better; a small
-/// one on the likely side with half the time left was underpriced.
+/// Tested at the same seven moments in 15,888 settled 15-minute contracts, Nov 12
+/// to Dec 23, 2026: every one of these lost about what it paid in fees and spread.
+/// They stay on paper, where they would have to prove that wrong.
 pub const RULES: [Rule; 3] = [
     Rule { kind: "lag", from: 60, until: 180, min_p: 0.88, max_ask: 0.75, edge: 0.10, quarter: false },
     Rule { kind: "lag-fav", from: 420, until: 840, min_p: 0.88, max_ask: 0.90, edge: 0.02, quarter: true },
@@ -110,7 +110,7 @@ pub fn look(a: &Armed, l: &Live, at_ms: i64) -> Vec<Shot> {
         let Some(raw) = yes_chance(&m, spot, variance, secs) else { continue };
         let quarter = m.ticker.split('-').next().is_some_and(|s| s.ends_with("15M"));
         for rule in RULES.iter().filter(|r| (r.from..r.until).contains(&secs) && (quarter || !r.quarter)) {
-            // The tested rules used the plain estimate, which was right as often as it said.
+            // The tests used the plain estimate.
             let chance = if rule.quarter { raw } else { gate::calibrate(raw, a.trust) };
             if let Some((yes, p, ask)) = choose(&m, chance, a.hurdle, rule) {
                 out.push(Shot { kind: rule.kind, market: m.clone(), yes, p_raw: if yes { raw } else { 1.0 - raw }, p, ask, secs });

@@ -27,7 +27,9 @@ pub const TRIAL: [&str; 1] = ["arb"];
 /// What the tests on settled markets said about the ones that stay on paper.
 fn tested(kind: &str) -> &'static str {
     match kind {
-        "lag" => "lost 30% a bet when tested on two weeks of real trades",
+        "lag" => "lost 14% a bet when tested on six weeks of real trades",
+        "lag-fav" => "lost 1.5% a bet over 5,153 bets on six weeks of real trades",
+        "lag-sure" => "lost 0.8% a bet over 3,125 bets on six weeks of real trades",
         "forecast" | "tail" => "lost 12% a bet when tested on 90 days of settled markets",
         "maker" => "its fair price comes from the weather estimate, which tested worse than the market",
         _ => "",
@@ -161,19 +163,19 @@ mod tests {
         assert_eq!(grade("forecast", &[]).stage, "paper");
         assert!(grade("forecast", &[]).stake(20.0).is_err());
         // Paper alone earns small real bets, and only real results earn bigger ones.
-        let paper = run("lag-sure", false, &[(true, 27), (false, 3)]);
-        assert_eq!(grade("lag-sure", &paper).stage, "trial");
-        assert_eq!(grade("lag-sure", &paper).stake(100.0), Ok(1.0));
+        let paper = run("new-idea", false, &[(true, 27), (false, 3)]);
+        assert_eq!(grade("new-idea", &paper).stage, "trial");
+        assert_eq!(grade("new-idea", &paper).stake(100.0), Ok(1.0));
         let mut both = paper.clone();
-        both.extend(run("lag-sure", true, &[(true, 18), (false, 2)]));
-        let good = grade("lag-sure", &both);
+        both.extend(run("new-idea", true, &[(true, 18), (false, 2)]));
+        let good = grade("new-idea", &both);
         assert_eq!(good.stage, "proven");
         assert!(good.fraction > 0.0 && good.fraction <= CAP && good.growth > 0.0);
         assert!(good.stake(100.0).unwrap() > 1.0 && good.stake(1.0).unwrap() == 1.0);
         // Twenty straight wins at 90 cents: two losses were due, so it says little.
-        let mut lucky = run("lag-sure", false, &[(true, 20)]);
+        let mut lucky = run("new-idea", false, &[(true, 20)]);
         lucky.iter_mut().for_each(|b| (b.price, b.pnl) = (0.9, Some(0.18)));
-        assert_eq!(grade("lag-sure", &lucky).stage, "paper");
+        assert_eq!(grade("new-idea", &lucky).stage, "paper");
         // A strategy that failed a large test needs more proof than that.
         assert_eq!(grade("forecast", &run("forecast", false, &[(true, 27), (false, 3)])).stage, "paper");
         // Six real losses in a row end it, whatever paper says.

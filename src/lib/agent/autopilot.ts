@@ -14,7 +14,7 @@
  *        autopilot → send GO orders; HOLD and NO-GO are never sent
  */
 import { dailyReport } from "./report";
-import { smallPass } from "./smallPaper";
+import { paperBreakout, paperPass } from "./paperDesk";
 import { phoneAnswers, phoneOn, readAnswer, tellPhone } from "../phone";
 import { dayStart, lostTooMuch, readWallet } from "../wallet";
 import { buildDossier, forAnalyst } from "./dossier";
@@ -234,6 +234,7 @@ let entering = false;
 async function buyBreakout(sig: { coin: string; price: number; z: number; atr5: number }) {
   const policy = store.policy();
   const symbol = `${sig.coin}-USD`;
+  if (timer) paperBreakout(symbol, sig.price); // the paper twin takes every one
   if (!timer || entering || store.killSwitch() || !(policy.cryptoPct > 0) || !policy.cryptoBreakouts || justSent("buy", symbol)) return;
   entering = true;
   try {
@@ -898,7 +899,7 @@ function beat() {
     nextWhole = now + 5 * 60_000;
     void wholeAccount().catch((e) => say("warn", `Whole account: ${reason(e)}`)).then(dailyReport).catch((e) => say("warn", `Daily report: ${reason(e)}`));
     ensureSweep();
-    void smallPass().catch(() => undefined); // Paper only; a missed reading is tried again in 5 minutes.
+    void paperPass().catch(() => undefined); // Paper only; a missed reading is tried again in 5 minutes.
   }
   if (now >= nextCycle && !busy) {
     nextCycle = now + Math.max(5, store.settings().cycleMinutes) * 60_000;
