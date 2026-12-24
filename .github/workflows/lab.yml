@@ -1,11 +1,9 @@
 name: Kalshi lab
 on: { push: { branches: ["claude/kalshi-lab"] } }
-permissions: { contents: read, actions: read }
+permissions: { contents: read }
 jobs:
-  maker:
+  btc:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: { path: /tmp/rows, run-id: 51585873096, github-token: "${{ github.token }}" }
-      - run: python3 -m venv v && v/bin/pip install -q aiohttp numpy && cd lab && ../v/bin/python -u maker.py
+      - run: python3 -u lab/btc.py
