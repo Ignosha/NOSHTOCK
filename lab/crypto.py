@@ -29,6 +29,7 @@ async def main():
             ms = await settled(net, x, f"KX{coin}15M", S0, S0 + N)
             ms = sorted(ms, key=lambda m: m["close_time"]); ms = ms[len(ms)*part//parts:len(ms)*(part+1)//parts]
             print(coin, part, "markets", len(ms), "prices", int(np.isfinite(C).sum()), flush=True)
+            full = []
             async def one(m):
                 close = int(ts(m["close_time"])); op = close - 900; i = op - S0
                 k = f(m.get("floor_strike"))
@@ -36,14 +37,12 @@ async def main():
                 won = m["result"] == "yes"
                 base = np.nanmean(C[i-60:i])
                 if not np.isfinite(base): return
-                cur = ""; tr = []
-                for _ in range(4):
-                    p = {"ticker": m["ticker"], "min_ts": close-840, "max_ts": close-45, "limit": 1000}
-                    if cur: p["cursor"] = cur
-                    v = await net.get(x, f"{K}/markets/trades", p)
-                    if not v: break
-                    tr += v["trades"]; cur = v.get("cursor") or ""
-                    if not cur: break
+                # Fixed moments, chosen before looking: reading backwards from the end would
+                # reach the early minutes only in contracts nobody was still trading.
+                tr = []
+                for left in (790, 700, 600, 500, 420, 150, 70):
+                    v = await net.get(x, f"{K}/markets/trades", {"ticker": m["ticker"], "min_ts": close-left-20, "max_ts": close-left, "limit": 1000})
+                    if v: full.append(len(v["trades"]) >= 1000); tr += v["trades"]
                 best, seen = {}, {}
                 for t in tr:
                     at = ts(t["created_time"]); left = close - at
@@ -66,7 +65,7 @@ async def main():
                     rows.append((coin, m["ticker"], at, close-at, yes, pr, py if yes else 1-py, won == yes, n))
             for b in range(0, len(ms), 60):
                 await asyncio.gather(*[one(m) for m in ms[b:b+60]])
-                print("  ", coin, b, len(rows), "failed", net.bad, "gap", round(net.gap, 3), flush=True)
+                print("  ", coin, b, len(rows), "failed", net.bad, "cut short", sum(full), "of", len(full), "gap", round(net.gap, 3), flush=True)
                 pickle.dump(rows, open(f"/tmp/rows-{coin}-{part}.pkl", "wb"))
 def report():
     rows = [r for g in glob.glob("/tmp/rows/**/*.pkl", recursive=True) for r in pickle.load(open(g, "rb"))]
