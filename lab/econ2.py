@@ -23,6 +23,11 @@ for k, v in now.items():
             est.setdefault((k, d["seriesname"]), {})[(y, m)] = out
     print(k, sorted(names))
 for key, series in est.items(): print(key, len(series), "months, last", max(series), series[max(series)][-2:])
+import re
+def level(m):
+    x = f(m.get("floor_strike"))
+    if x is not None: return x
+    g = re.search(r"-T(-?[0-9.]+)$", m["ticker"]); return f(g.group(1)) if g else None
 def parse(m):
     e = m["event_ticker"].split("-")[1]; return 2000+int(e[:2]), MON.index(e[2:5])+1
 def line(name, bets):
@@ -33,7 +38,7 @@ def line(name, bets):
     z = stats(s); h = len(s)//2; print(f"  {name}: {len(bets)} bets on {z[0]} reports, won {sum(b[2] for b in bets)/len(bets):.2f} cost {sum(b[3] for b in bets)/len(bets):.2f}, {100*z[1]:+.1f}% a report, t {z[2]:+.1f} | halves {100*sum(s[:h])/h:+.0f}% {100*sum(s[h:])/(len(s)-h):+.0f}%")
 allb = []; brier = []
 for s, (k, nm) in SER.items():
-    R = [(m, q) for a, m, q in rows if a == s and str(m["strike_type"]).startswith("greater")]
+    R = [(m, q) for a, m, q in rows if a == s and str(m.get("strike_type") or "greater").startswith("greater") and level(m) is not None]
     ev = {}
     for m, q in R: ev.setdefault(m["event_ticker"], []).append((m, q))
     order = sorted(ev, key=lambda e: parse(ev[e][0][0])); errs = []; sc = []; bets = {.03: [], .08: [], .15: []}
@@ -46,7 +51,7 @@ for s, (k, nm) in SER.items():
         if len(errs) >= 8:
             r = errs[-24:]; bias = sum(r)/len(r)*len(r)/(len(r)+12); sd = max(.04, math.sqrt(sum((a-bias)**2 for a in r)/(len(r)-1)))
             for m, (b, a) in ev[e]:
-                k0 = f(m["floor_strike"]) + (.05 if m["strike_type"] == "greater" else -.05); p = 1-cdf((k0-x-bias)/sd); won = m["result"] == "yes"
+                k0 = level(m) + (-.05 if m.get("strike_type") == "greater_or_equal" else .05); p = 1-cdf((k0-x-bias)/sd); won = m["result"] == "yes"
                 sc.append((p, (a+b)/2, won))
                 for yes, pp, c in ((True, p, a), (False, 1-p, 1-b)):
                     c2 = c+fee(c, 10)

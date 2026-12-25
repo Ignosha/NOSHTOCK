@@ -2,21 +2,10 @@ name: Kalshi lab
 on: { push: { branches: ["claude/kalshi-lab"] } }
 permissions: { contents: read, actions: read }
 jobs:
-  econ:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    strategy: { fail-fast: false, matrix: { s: [KXCPI, KXCPICORE, KXCPIYOY, KXCPICOREYOY, KXPCECORE, KXPAYROLLS, KXU3, KXJOBLESSCLAIMS, KXGDP KXFEDDECISION, KXAAAGASW, KXAAAGASM KXPPI KXADP] } }
-    steps:
-      - uses: actions/checkout@v4
-      - run: python3 -m venv v && v/bin/pip install -q aiohttp numpy && cd lab && ../v/bin/python -u econ.py ${{ matrix.s }} && mkdir -p /tmp/out && cp /tmp/econ.pkl "/tmp/out/$(echo ${{ matrix.s }} | tr -d ' ').pkl"
-      - uses: actions/upload-artifact@v4
-        with: { name: "e-${{ strategy.job-index }}", path: /tmp/out, retention-days: 14 }
   report:
-    needs: econ
-    if: always()
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { path: /tmp/e, pattern: "e-*" }
-      - run: python3 lab/econ2.py || (python3 -m venv v && v/bin/pip install -q aiohttp && v/bin/python lab/econ2.py)
+        with: { path: /tmp/e, pattern: "e-*", run-id: 51822459141, github-token: "${{ github.token }}" }
+      - run: python3 -m venv v && v/bin/pip install -q aiohttp && v/bin/python -u lab/econ2.py
