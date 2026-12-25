@@ -73,3 +73,9 @@ for nm, pick in (("all reports", None), *[(s, s) for s in sorted({r[0] for r in 
             for c, won in ((a, m["result"] == "yes"), (1-b, m["result"] == "no")):
                 if lo <= c < hi: c2 = c+fee(c, 10); v.append((m["event_ticker"], won/c2-1, won, c2))
         line(f"{nm}, cost {lo}-{hi}", v)
+G = ("KXCPI", "KXCPICORE", "KXCPIYOY", "KXCPICOREYOY", "KXPCECORE", "KXAAAGASW", "KXAAAGASM"); v = []; one = {}
+for s, m, (b, a) in rows:
+    if s not in G: continue
+    for c, won in ((a, m["result"] == "yes"), (1-b, m["result"] == "no")):
+        if .93 <= c < .98: c2 = c+fee(c, 1); v.append((m["event_ticker"], won/c2-1, won, c2)); one.setdefault(m["event_ticker"], v[-1])
+print("GROUP won", sum(x[2] for x in v), "of", len(v), "due losses", sum(1-x[3] for x in v)); line("group, one-contract fee", v); line("group, one per report", list(one.values()))
