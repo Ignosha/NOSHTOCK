@@ -1,14 +1,15 @@
-//! Two more ways to trade the 15-minute crypto contracts, on paper only:
+//! Three more ways to trade at Kalshi, on paper only:
 //!
 //! `poly`: buy where Kalshi asks less than Polymarket's price for the same quarter hour.
 //! `post`: offer to buy the favorite at the best bid instead of paying the ask.
+//! `news`: buy near-certain answers on inflation and gas prices the evening before.
 //!
-//! Neither made money on past trades. They run here on live prices so that they
+//! The first two lost money on past trades, and the third has too few to be sure. They run here on live prices so that they
 //! can prove those tests wrong, and nothing in this file can send a real order.
 
 use super::{engine, hot_path, ws_state::now_ms, crypto_lag_sniper::Watched};
 use crate::events::{self, Order, Report};
-use crate::feeds::{kalshi::Market, now, polymarket};
+use crate::feeds::{kalshi, kalshi::Market, now, polymarket};
 use crate::gate;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -135,6 +136,47 @@ pub async fn run(db: PathBuf) {
     }
 }
 
+/// Inflation and gas reports. In the past, answers priced at 93 to 98 cents the evening
+/// before won 290 of 296, about 2% a bet. Jobs reports did the opposite, so they are left out.
+const REPORTS: [&str; 7] = ["KXCPI", "KXCPICORE", "KXCPIYOY", "KXCPICOREYOY", "KXPCECORE", "KXAAAGASW", "KXAAAGASM"];
+/// Hours before the contract closes.
+const EVENING: std::ops::Range<i64> = 12 * 3600..15 * 3600;
+
+/// The near-certain side: (yes, ask).
+pub fn near_certain(m: &Market) -> Option<(bool, f64)> {
+    [(true, m.ask_size), (false, m.bid_size)].into_iter().find_map(|(yes, size)| asks(m, yes).filter(|a| (0.93..0.98).contains(a) && size >= 1.0).map(|a| (yes, a)))
+}
+
+pub async fn news(db: PathBuf) {
+    loop {
+        if engine().running() {
+            let mut next: Option<i64> = None;
+            for series in REPORTS {
+                let ms = match kalshi::open_markets(&db, series).await {
+                    Ok(ms) => ms,
+                    Err(e) => { engine().note("news", e); continue; }
+                };
+                for m in ms {
+                    let left = m.close - now();
+                    if left >= EVENING.end {
+                        next = Some(next.map_or(left, |n| n.min(left)));
+                    }
+                    if !EVENING.contains(&left) {
+                        continue;
+                    }
+                    let Some((yes, price)) = near_certain(&m) else { continue };
+                    let said = record(&db, &m, "news", yes, price, price, false, "Near-certain the evening before a report").await.unwrap_or_else(|e| e);
+                    engine().opp("Paper news", format!("{} {}", events::side(yes), m.title), format!("{:.0}¢ the evening before", price * 100.0), said);
+                }
+            }
+            if let Some(n) = next {
+                engine().note("news", format!("next inflation or gas report closes in {} hours", n / 3600));
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(600)).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,6 +193,14 @@ mod tests {
         assert!(!no.0 && (no.1 - 0.52).abs() < 1e-9 && (no.2 - 0.40).abs() < 1e-9);
         assert!(cheaper(&Market { ask_size: 0.0, ..m(0.49, 0.50) }, 0.70).is_none());
         assert!(cheaper(&m(0.01, 0.02), 0.90).is_none());
+    }
+
+    #[test]
+    fn takes_only_the_near_certain_side() {
+        assert_eq!(near_certain(&m(0.94, 0.95)), Some((true, 0.95)));
+        let (yes, a) = near_certain(&m(0.05, 0.08)).unwrap();
+        assert!(!yes && (a - 0.95).abs() < 1e-9);
+        assert!(near_certain(&m(0.985, 0.99)).is_none() && near_certain(&m(0.50, 0.52)).is_none());
     }
 
     #[test]

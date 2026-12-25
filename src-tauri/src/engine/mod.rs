@@ -368,6 +368,7 @@ pub fn start(db: PathBuf) -> Result<(), String> {
     host::spawn(tail_sniper::run(db.clone()));
     host::spawn(crypto_lag_sniper::run(db.clone()));
     host::spawn(trials::run(db.clone()));
+    host::spawn(trials::news(db.clone()));
     host::spawn(hot_path::run(db.clone()));
     host::spawn(futures::run(db.clone()));
     host::spawn(crypto_breakout::run(db));

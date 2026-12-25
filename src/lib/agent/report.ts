@@ -9,7 +9,7 @@ import { paperRecords, type PaperRecord } from "./paperDesk";
 
 const usd = (x: number) => `${x < 0 ? "-" : ""}$${Math.abs(x).toFixed(2)}`;
 export const NAMES: Record<string, string> = {
-  lag: "Crypto, last 3 minutes", "lag-fav": "Crypto favorites, 7 to 14 minutes left", "lag-sure": "Crypto near-certain, 7 to 14 minutes left", forecast: "Weather", tail: "Weather long shots", maker: "Weather offers", poly: "Cheaper than Polymarket", post: "Posting offers on crypto", arb: "Sure-thing pairs",
+  lag: "Crypto, last 3 minutes", "lag-fav": "Crypto favorites, 7 to 14 minutes left", "lag-sure": "Crypto near-certain, 7 to 14 minutes left", forecast: "Weather", tail: "Weather long shots", maker: "Weather offers", poly: "Cheaper than Polymarket", post: "Posting offers on crypto", news: "Inflation and gas, evening before", arb: "Sure-thing pairs",
 };
 const STAGE: Record<Grade["stage"], string> = { trial: "small real bets", proven: "proven, real money", paper: "paper only", stopped: "stopped" };
 

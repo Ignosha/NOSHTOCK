@@ -33,6 +33,7 @@ fn tested(kind: &str) -> &'static str {
         "forecast" | "tail" => "lost 12% a bet when tested on 90 days of settled markets",
         "poly" => "lost about 11% a bet against Polymarket on two weeks of real trades, though its prices there were up to a minute old",
         "post" => "made about 1% a bet if first in line and lost 1 to 4% if last, on six weeks of real trades",
+        "news" => "won 290 of 296 on past inflation and gas reports, too few to rule out luck",
         "maker" => "its fair price comes from the weather estimate, which tested worse than the market",
         _ => "",
     }
