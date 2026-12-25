@@ -2,11 +2,11 @@ name: Kalshi lab
 on: { push: { branches: ["claude/kalshi-lab"] } }
 permissions: { contents: read, actions: read }
 jobs:
-  poly:
+  look:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: { path: /tmp/rows, run-id: 51585873096, github-token: "${{ github.token }}" }
-      - run: python3 -m venv v && v/bin/pip install -q aiohttp numpy && cd lab && ../v/bin/python -u poly.py
+      - run: |
+          curl -s "https://external-api.kalshi.com/trade-api/v2/events/KXSTARSHIPSPACE-26?with_nested_markets=true" | python3 -c "
+          import sys,json
+          v=json.load(sys.stdin); e=v['event']; print({k:e[k] for k in e if k!='markets'})
+          for m in e.get('markets') or v.get('markets'): print({k:m.get(k) for k in ('ticker','title','yes_sub_title','no_sub_title','strike_type','floor_strike','cap_strike','custom_strike','yes_bid_dollars','yes_ask_dollars','close_time','status','rules_primary')})"
