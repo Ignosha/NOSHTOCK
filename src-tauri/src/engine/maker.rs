@@ -47,7 +47,7 @@ pub async fn pass(d: &Desk<'_>, r: &mut Report) -> Result<String, String> {
     }
     let bets = events::all(d.db)?;
     if d.live {
-        if let Err(why) = crate::grades::grade("maker", &bets).stake(0.0) {
+        if let Err(why) = crate::grades::grade("maker", &bets).stake(0.0, engine().trials()) {
             return Ok(why);
         }
     }

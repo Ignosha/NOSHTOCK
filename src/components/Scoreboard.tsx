@@ -2,6 +2,7 @@ import { Section, fmt, useAsync } from "./ui";
 import { eventsState, type Grade } from "../lib/events";
 import { NAMES } from "../lib/agent/report";
 import { paperRecords } from "../lib/agent/paperDesk";
+import { store } from "../lib/settings";
 
 const STAGE: Record<Grade["stage"], { word: string; cls: string }> = {
   proven: { word: "Real money, sized by results", cls: "v-GO" },
@@ -15,14 +16,15 @@ export default function Scoreboard() {
   const s = useAsync(() => eventsState(), [], 15_000);
   const desk = paperRecords();
   const grades = s.data?.grades ?? [];
+  const trying = store.policy().unprovenLive && store.policy().eventsLive;
   return (
     <Section title="Real and paper, side by side">
       <p className="muted">Paper runs beside the real account on the same live prices. A Kalshi strategy earns $1 real bets with clear paper profits, and bigger ones with 20 real results. Losing real money ends it.</p>
       <div className="line faint"><span>Strategy</span><span style={{ display: "flex", gap: 24 }}><span style={{ width: 130, textAlign: "right" }}>Real</span><span style={{ width: 130, textAlign: "right" }}>Paper</span></span></div>
       {s.error && <div className="faint">Kalshi results: {s.error}</div>}
       {grades.map((g) => (
-        <Row key={g.kind} name={NAMES[g.kind] ?? g.kind} tag={STAGE[g.stage]} why={g.why}
-          real={g.real_bets ? `${fmt.usd(g.real_pnl)} · ${g.real_won}/${g.real_bets} won` : g.stage === "paper" ? "off" : "none yet"}
+        <Row key={g.kind} name={NAMES[g.kind] ?? g.kind} tag={trying && g.stage === "paper" ? { word: "Unproven · $1 real bets, your choice", cls: "v-HOLD" } : STAGE[g.stage]} why={g.why}
+          real={g.real_bets ? `${fmt.usd(g.real_pnl)} · ${g.real_won}/${g.real_bets} won` : g.stage === "paper" && !trying ? "off" : "none yet"}
           paper={g.paper_bets ? `${g.paper_won}/${g.paper_bets} won` : "none yet"} />
       ))}
       {desk.map((d) => (

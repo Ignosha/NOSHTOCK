@@ -475,7 +475,7 @@ async fn consider_on(d: &Desk<'_>, m: &kalshi::Market, p_yes: f64, source: &str,
         return Ok(format!("NO-GO {}: {why}", m.ticker));
     }
     let contracts = if d.live {
-        match grades::grade(kind, &bets).stake(total) {
+        match grades::grade(kind, &bets).stake(total, engine::engine().trials()) {
             Ok(most) => pick.contracts.min((most.min(cash) / pick.price + 1e-9).floor().max(1.0) as u32),
             Err(why) => return Ok(format!("NO-GO {}: {why}", m.ticker)),
         }

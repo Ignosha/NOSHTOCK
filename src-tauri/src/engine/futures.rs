@@ -121,36 +121,55 @@ pub struct Idea {
     pub stop: f64,
     pub target: f64,
     pub why: &'static str,
-    /// Held until the 100-day trend turns, at half the account.
+    /// Held until the trend turns, at half the account.
     pub trend: bool,
 }
 
 const TREND_DAYS: usize = 100;
+const FAST_DAYS: usize = 20;
 const TREND_BAND: f64 = 0.03;
 const TREND_SHARE: f64 = 0.5;
 const UP: &str = "Above the 100-day trend";
+const UP_EARLY: &str = "Above the rising 20-day trend";
 const DOWN: &str = "Below the 100-day trend";
 const DAILY: &str = "https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=86400";
 
-/// How far Bitcoin's last finished daily close sits from its 100-day average.
-pub fn trend_gap(daily: &[Bar], at: i64) -> Option<f64> {
+/// Bitcoin's last finished daily close against its averages.
+#[derive(Clone, Copy, Debug)]
+pub struct Trend {
+    pub close: f64,
+    pub slow: f64,
+    pub fast: f64,
+    /// The 20-day average is higher than it was five days ago.
+    pub rising: bool,
+}
+
+pub fn trend_of(daily: &[Bar], at: i64) -> Option<Trend> {
     let done: Vec<f64> = daily.iter().filter(|b| b[0] as i64 + 86_400 <= at && b[4] > 0.0).map(|b| b[4]).collect();
     let newest = daily.iter().map(|b| b[0] as i64).filter(|t| t + 86_400 <= at).max()?;
     if done.len() < TREND_DAYS || at - newest > 216_000 {
         return None;
     }
-    let average = done[done.len() - TREND_DAYS..].iter().sum::<f64>() / TREND_DAYS as f64;
-    Some(done[done.len() - 1] / average - 1.0)
+    let mean = |days: usize, back: usize| done[done.len() - back - days..done.len() - back].iter().sum::<f64>() / days as f64;
+    let fast = mean(FAST_DAYS, 0);
+    Some(Trend { close: done[done.len() - 1], slow: mean(TREND_DAYS, 0), fast, rising: fast > mean(FAST_DAYS, 5) })
 }
 
-/// Long above the band, short below it, nothing inside it. On five years of real
-/// prices the earlier hourly rule lost 97% after costs; this one, at half the
-/// account, made 134% since 2022 with a worst fall of 24% (branch claude/crypto-lab).
-/// It was picked after seeing those results, so expect less.
-pub fn idea(gap: f64) -> Option<Idea> {
-    if gap > TREND_BAND {
-        Some(Idea { long: true, stop: 0.99, target: 99.0, why: UP, trend: true })
-    } else if gap < -TREND_BAND {
+/// Long above the band, short below it, nothing inside it: the same rule the
+/// Robinhood side uses for Bitcoin itself, so the two never pull against each other.
+/// With `early`, a close 3% above a rising 20-day average is also a buy, and a short
+/// needs Bitcoin below both averages. Tested at half the account on daily prices with
+/// costs: +1910% since 2017 (worst fall 44%) against +1347% (48%) for the 100-day
+/// rule alone, but +31% against +101% since 2022.
+pub fn idea(t: &Trend, early: bool) -> Option<Idea> {
+    let above = |x: f64| t.close > x * (1.0 + TREND_BAND);
+    let below = |x: f64| t.close < x * (1.0 - TREND_BAND);
+    let long = |why| Some(Idea { long: true, stop: 0.99, target: 99.0, why, trend: true });
+    if above(t.slow) {
+        long(UP)
+    } else if early && t.rising && above(t.fast) {
+        long(UP_EARLY)
+    } else if below(t.slow) && (!early || below(t.fast)) {
         Some(Idea { long: false, stop: 0.99, target: 0.99, why: DOWN, trend: true })
     } else {
         None
@@ -158,14 +177,20 @@ pub fn idea(gap: f64) -> Option<Idea> {
 }
 
 fn follows_trend(p: &Position) -> bool {
-    p.why == UP || p.why == DOWN
+    p.why == UP || p.why == UP_EARLY || p.why == DOWN
 }
-fn trend_over(p: &Position, gap: f64) -> bool {
-    follows_trend(p) && idea(gap).is_some_and(|i| i.long != p.long)
+fn trend_over(p: &Position, t: &Trend, early: bool) -> bool {
+    follows_trend(p) && idea(t, early).is_some_and(|i| i.long != p.long)
 }
-pub async fn read_gap(path: &Path) -> Result<f64, String> {
+pub async fn read_trend(path: &Path) -> Result<Trend, String> {
     let v = crate::feeds::get(path, DAILY, 600).await?;
-    trend_gap(&crate::feeds::crypto::read_candles(&v), now()).ok_or_else(|| "Bitcoin's daily prices are missing or old".into())
+    trend_of(&crate::feeds::crypto::read_candles(&v), now()).ok_or_else(|| "Bitcoin's daily prices are missing or old".into())
+}
+
+fn place(t: &Trend, early: bool) -> String {
+    let (days, line) = if early { (FAST_DAYS, t.fast) } else { (TREND_DAYS, t.slow) };
+    let gap = t.close / line - 1.0;
+    format!("Bitcoin is {:.0}% {} its {days}-day average", gap.abs() * 100.0, if gap < 0.0 { "below" } else { "above" })
 }
 
 
@@ -368,7 +393,7 @@ pub async fn run(path: PathBuf) {
         engine().set_perps(ms.clone());
         let gap = if open_now.iter().any(follows_trend) && now() - trend_at >= 300 {
             trend_at = now();
-            read_gap(&path).await.ok()
+            read_trend(&path).await.ok()
         } else {
             None
         };
@@ -377,7 +402,7 @@ pub async fn run(path: PathBuf) {
             let price = if p.long { m.bid } else { m.ask };
             let shock = coin_of(&p.ticker).is_some_and(|c| engine().live().regimes.get(c).is_some_and(|r| r.kind == Kind::Shock));
             // In a shock, anything already losing is let go instead of waiting for the stop.
-            let turned = gap.is_some_and(|g| trend_over(p, g)).then_some("the trend turned");
+            let turned = gap.is_some_and(|t| trend_over(p, &t, engine().early())).then_some("the trend turned");
             if let Some(why) = exit(p, price).or(turned).or((shock && !follows_trend(p) && pnl(p, price) < 0.0).then_some("volatility shock")) {
                 if let Err(e) = close(&path, &p.id, why).await {
                     say(&format!("Futures: {e}"));
@@ -400,16 +425,17 @@ pub async fn run(path: PathBuf) {
             engine().note("futures", "paused: breaking news or a data release");
             continue;
         }
-        let gap = match read_gap(&path).await {
-            Ok(g) => g,
+        let trend = match read_trend(&path).await {
+            Ok(t) => t,
             Err(e) => {
                 engine().note("futures", e);
                 continue;
             }
         };
-        let place = format!("Bitcoin is {:.0}% {} its 100-day average", gap.abs() * 100.0, if gap < 0.0 { "below" } else { "above" });
-        let Some(i) = idea(gap) else {
-            engine().note("futures", format!("{place}: too close to call, waiting"));
+        let early = engine().early();
+        let place = place(&trend, early);
+        let Some(i) = idea(&trend, early) else {
+            engine().note("futures", format!("{place}: no clear direction yet, waiting"));
             continue;
         };
         // The same coin is not bet on twice.
@@ -452,17 +478,33 @@ mod tests {
     fn follows_the_hundred_day_trend_both_ways() {
         let at = 200 * 86_400;
         let bars = |last: f64| (0..200).map(|i| { let c = if i == 199 { last } else { 100.0 }; [(i * 86_400) as f64, c, c, c, c, 1.0] }).collect::<Vec<Bar>>();
-        let gap = |last: f64| trend_gap(&bars(last), at).unwrap();
-        assert!(idea(gap(110.0)).unwrap().long && !idea(gap(90.0)).unwrap().long);
-        assert_eq!(idea(gap(101.0)), None);
+        let t = |last: f64| trend_of(&bars(last), at).unwrap();
+        for early in [false, true] {
+            assert!(idea(&t(110.0), early).unwrap().long && !idea(&t(90.0), early).unwrap().long);
+            assert_eq!(idea(&t(101.0), early), None);
+        }
         // Today's unfinished candle does not count, and old or short data gives nothing.
-        assert!(trend_gap(&bars(90.0), at - 60).unwrap().abs() < 1e-9);
-        assert_eq!(trend_gap(&bars(90.0), at + 3 * 86_400), None);
-        assert_eq!(trend_gap(&bars(90.0)[120..], at), None);
+        assert_eq!(trend_of(&bars(90.0), at - 60).unwrap().close, 100.0);
+        assert!(trend_of(&bars(90.0), at + 3 * 86_400).is_none());
+        assert!(trend_of(&bars(90.0)[120..], at).is_none());
         let short = Position { why: DOWN.into(), ..held(false) };
-        assert!(trend_over(&short, 0.05) && !trend_over(&short, 0.01) && !trend_over(&short, -0.2));
-        assert!(!trend_over(&held(false), 0.05));
+        assert!(trend_over(&short, &t(110.0), true) && !trend_over(&short, &t(101.0), true) && !trend_over(&short, &t(80.0), true));
+        assert!(!trend_over(&held(false), &t(110.0), true));
         assert!(size(&perp(), 10.0, 10.0, 0.99, Some(10.0 * TREND_SHARE)) * perp().ask <= 5.0);
+    }
+
+    #[test]
+    fn never_shorts_a_recovery_the_other_side_is_buying() {
+        // Far below the 100-day average, but turning up.
+        let up = Trend { close: 49_181.0, slow: 69_600.0, fast: 46_526.0, rising: true };
+        assert!(idea(&up, true).unwrap().long);
+        assert!(!idea(&up, false).unwrap().long);
+        // Not turned up yet: neither side. Below both averages: short.
+        assert_eq!(idea(&Trend { rising: false, ..up }, true), None);
+        assert!(!idea(&Trend { close: 44_000.0, rising: false, ..up }, true).unwrap().long);
+        let long = Position { why: UP_EARLY.into(), ..held(true) };
+        assert!(!trend_over(&long, &Trend { close: 46_000.0, ..up }, true) && trend_over(&long, &Trend { close: 44_000.0, ..up }, true));
+        assert_eq!(place(&up, true), "Bitcoin is 6% above its 20-day average");
     }
 
     #[test]

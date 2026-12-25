@@ -378,7 +378,9 @@ async function cryptoPass(acct: AccountView, policy: Policy) {
     return;
   }
   const held = holdsBitcoin(acct);
-  cryptoNote = trendWords(t, held, spyShare(policy, t, held) > policy.corePct, policy.earlyBitcoin);
+  const spy = acct.positions.find((p) => p.symbol === CORE_SYMBOL && p.instrument === "equity");
+  const inSpy = spy ? spy.quantity * (spy.avgCost ?? 0) : 0;
+  cryptoNote = trendWords(t, held, inSpy > (policy.corePct + policy.cryptoPct / 2) * acct.equity || spyShare(policy, t, held) > policy.corePct, policy.earlyBitcoin);
   say("info", `Crypto: ${cryptoNote}`);
   if (held || !trendBuys(t, policy.earlyBitcoin) || justSent("buy", TREND_COIN)) return;
   const q = await getQuote(TREND_COIN);

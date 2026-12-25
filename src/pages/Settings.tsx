@@ -34,6 +34,7 @@ const POLICY_FIELDS: { group: string; fields: Field[] }[] = [
       { k: "futuresLive", label: "Send real futures orders (needs Kalshi's futures approval)", kind: "bool" },
       { k: "events", label: "Predict event contracts", kind: "bool" },
       { k: "eventsLive", label: "Send real Kalshi orders (needs your key below)", kind: "bool" },
+      { k: "unprovenLive", label: "Let unproven predictions place $1 real bets", kind: "bool", help: "Off: a strategy bets real money only after clear paper profits. On: every prediction strategy may, though most lost money when tested on past markets. Each one stops for good after losing $4." },
       { k: "newsBuys", label: "Buy on confirmed good news", kind: "bool", help: "Two publishers, a 1% rise and a LONG model reading, then every gate rule." },
       { k: "maxPortfolioRiskPct", label: "Most the account can lose if every stop hits", kind: "pct", help: "Shared by all positions except the growth core. Prices can gap past stops." },
       { k: "earningsBlackoutDays", label: "No buys this many days before earnings", kind: "num" },

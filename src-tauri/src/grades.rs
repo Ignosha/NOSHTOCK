@@ -130,12 +130,14 @@ pub fn all(bets: &[Bet]) -> Vec<Grade> {
 }
 
 impl Grade {
-    /// Dollars a real bet may use now, or why none.
-    pub fn stake(&self, total: f64) -> Result<f64, String> {
+    /// Dollars a real bet may use now, or why none. `trials`: the person chose to
+    /// let strategies still on paper bet $1. One that was stopped stays stopped.
+    pub fn stake(&self, total: f64, trials: bool) -> Result<f64, String> {
         match self.stage {
             "trial" => Ok(1.0),
+            "paper" if trials => Ok(1.0),
             "proven" => Ok((self.fraction * total).max(1.0)),
-            _ => Err(format!("paper only: {}", self.why)),
+            _ => Err(format!("{}: {}", if self.stage == "stopped" { "stopped" } else { "paper only" }, self.why)),
         }
     }
 }
@@ -161,17 +163,18 @@ mod tests {
         assert_eq!(grade("arb", &[]).stage, "trial");
         assert_eq!(grade("lag", &[]).stage, "paper");
         assert_eq!(grade("forecast", &[]).stage, "paper");
-        assert!(grade("forecast", &[]).stake(20.0).is_err());
+        assert!(grade("forecast", &[]).stake(20.0, false).is_err());
+        assert_eq!(grade("forecast", &[]).stake(20.0, true), Ok(1.0));
         // Paper alone earns small real bets, and only real results earn bigger ones.
         let paper = run("new-idea", false, &[(true, 27), (false, 3)]);
         assert_eq!(grade("new-idea", &paper).stage, "trial");
-        assert_eq!(grade("new-idea", &paper).stake(100.0), Ok(1.0));
+        assert_eq!(grade("new-idea", &paper).stake(100.0, false), Ok(1.0));
         let mut both = paper.clone();
         both.extend(run("new-idea", true, &[(true, 18), (false, 2)]));
         let good = grade("new-idea", &both);
         assert_eq!(good.stage, "proven");
         assert!(good.fraction > 0.0 && good.fraction <= CAP && good.growth > 0.0);
-        assert!(good.stake(100.0).unwrap() > 1.0 && good.stake(1.0).unwrap() == 1.0);
+        assert!(good.stake(100.0, false).unwrap() > 1.0 && good.stake(1.0, false).unwrap() == 1.0);
         // Twenty straight wins at 90 cents: two losses were due, so it says little.
         let mut lucky = run("new-idea", false, &[(true, 20)]);
         lucky.iter_mut().for_each(|b| (b.price, b.pnl) = (0.9, Some(0.18)));

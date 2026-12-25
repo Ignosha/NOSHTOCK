@@ -44,6 +44,12 @@ pub struct Config {
     /// no forecast, no reward was ever seen, and the search used up Kalshi's request limit.
     #[serde(default)]
     pub rewards: bool,
+    /// Bitcoin futures also follow the 20-day average, as the Robinhood side does.
+    #[serde(default)]
+    pub early: bool,
+    /// The person chose to let unproven strategies place $1 real bets.
+    #[serde(default)]
+    pub trials: bool,
     pub other_equity: f64,
     pub held: Vec<String>,
     pub pairs: Vec<String>,
@@ -100,6 +106,12 @@ impl Engine {
     }
     pub fn set_keys(&self, k: Option<kalshi::Keys>) {
         *write(&self.keys) = k;
+    }
+    pub fn early(&self) -> bool {
+        read(&self.cfg).early
+    }
+    pub fn trials(&self) -> bool {
+        read(&self.cfg).trials
     }
     pub fn rewards(&self) -> bool {
         read(&self.cfg).rewards

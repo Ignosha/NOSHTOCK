@@ -147,7 +147,7 @@ pub async fn take(d: &Desk<'_>, s: &Shot, r: &mut Report) -> Result<String, Stri
         return Ok(why);
     }
     // Paper bets a steady $1, so one lucky day cannot swell the later ones.
-    let stake = if d.live { crate::grades::grade(kind, &bets).stake(total)? } else { 1.0 };
+    let stake = if d.live { crate::grades::grade(kind, &bets).stake(total, engine().trials())? } else { 1.0 };
     let room = if yes { m.ask_size } else { m.bid_size };
     let n = (stake / ask + 1e-9).floor().min(room).max(1.0) as u32;
     if d.live && f64::from(n) * ask > cash {
@@ -216,7 +216,7 @@ async fn arm(db: &Path, shelf: &mut Shelf) -> Result<String, String> {
             // Cash is known, and in the right pot, before a price is worth taking.
             let Ok((_, total)) = events::funds(d, &[]).await else { return };
             let Ok(bets) = events::all(db) else { return };
-            let stake = RULES.iter().filter_map(|r| crate::grades::grade(r.kind, &bets).stake(total).ok()).fold(0.0, f64::max);
+            let stake = RULES.iter().filter_map(|r| crate::grades::grade(r.kind, &bets).stake(total, engine().trials()).ok()).fold(0.0, f64::max);
             // Never make the price reading wait for an order in progress.
             let free = events::LOCK.try_lock();
             if stake > 0.0 && free.is_ok() {

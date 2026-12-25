@@ -106,7 +106,7 @@ export async function syncEngine(running: boolean, account?: AccountView | null,
   const a = lastAccount?.venue === s.venue ? lastAccount : null;
   const active = running && s.autonomy === "autopilot" && !store.killSwitch() && a != null;
   const c = context(a);
-  await invoke("engine_config", { config: { active, live: c.live, edges: p.events && p.edges && !store.buyingPaused(), futures: p.futures && !store.buyingPaused(), futuresLive: liveDesk() && p.futuresLive, otherEquity: c.otherEquity, held: c.held, pairs } });
+  await invoke("engine_config", { config: { active, live: c.live, edges: p.events && p.edges && !store.buyingPaused(), futures: p.futures && !store.buyingPaused(), futuresLive: liveDesk() && p.futuresLive, early: p.earlyBitcoin, trials: p.unprovenLive, otherEquity: c.otherEquity, held: c.held, pairs } });
 }
 
 const liveDesk = () => { const s = store.settings(); return s.venue === "robinhood" && s.autonomy === "autopilot" && !store.killSwitch(); };

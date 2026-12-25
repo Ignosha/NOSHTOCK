@@ -29,6 +29,7 @@ fn config(live: bool) -> engine::Config {
     // Money held outside Kalshi. Bets are sized against the whole.
     c.other_equity = std::env::var("NOSHTOCK_OTHER_EQUITY").ok().and_then(|x| x.parse().ok()).unwrap_or(5.0);
     c.futures = true;
+    c.early = true;
     c.futures_live = live && std::env::var("NOSHTOCK_FUTURES_LIVE").as_deref() == Ok("1");
     // Coins held elsewhere, so the same coin is not also bet on here.
     c.held = std::env::var("NOSHTOCK_HELD").unwrap_or_default().split(',').filter(|s| !s.is_empty()).map(String::from).collect();

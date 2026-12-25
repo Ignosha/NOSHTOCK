@@ -56,6 +56,7 @@ export interface Policy {
   futuresLive: boolean; // send real futures orders with the person's own Kalshi key
   events: boolean; // predict event contracts, on paper unless eventsLive
   eventsLive: boolean; // send real Kalshi orders with the person's own key
+  unprovenLive: boolean; // $1 real Kalshi bets for strategies that have not earned them; only the person turns this on
   newsBuys: boolean; // buy on confirmed good news, through every other rule
   maxPortfolioRiskPct: number; // loss if every stop is hit at once; excludes the core
   earningsBlackoutDays: number; // no new buys this close to an earnings report; 0 = off
@@ -108,6 +109,7 @@ export const DEFAULT_POLICY: Policy = {
   futuresLive: false,
   events: true,
   eventsLive: false,
+  unprovenLive: false,
   newsBuys: false,
   maxPortfolioRiskPct: 0.06,
   earningsBlackoutDays: 3,
