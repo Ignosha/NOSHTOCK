@@ -10,7 +10,7 @@ vi.mock("../src/lib/events", async (real) => ({
   ...(await real<typeof import("../src/lib/events")>()),
   kalshiWallet: async () => { if (down) throw new Error("Kalshi unreachable"); return kalshi; },
 }));
-const { dayStart, lostTooMuch, readWallet } = await import("../src/lib/wallet");
+const { dayStart, lostTooMuch, moneyMoved, readWallet } = await import("../src/lib/wallet");
 const { reportDue, writeReport } = await import("../src/lib/agent/report");
 const { newTopic, readAnswer } = await import("../src/lib/phone");
 const { store } = await import("../src/lib/settings");
@@ -31,6 +31,18 @@ it("measures the day's loss from the first reading, in New York time", () => {
   expect(dayStart(12, new Date("2026-12-25T03:00:00Z")).total).toBe(20); // still the 24th there
   expect(dayStart(12, new Date("2026-12-25T06:00:00Z")).total).toBe(12);
   expect([lostTooMuch(20, 17), lostTooMuch(20, 17.01), lostTooMuch(0, 0)]).toEqual([true, false, false]);
+});
+
+it("does not take a deposit for a gain, or an order on its way for a withdrawal", () => {
+  const at = (cash: number, equity: number, quantity = 1) => ({ venue: "robinhood", cash, equity, positions: [{ symbol: "SPY", quantity }], readAt: 0 }) as never;
+  store.saveLastFunds(at(0.5, 9.95));
+  const before = store.lastFunds();
+  expect(moneyMoved(before, at(20.5, 29.97))).toBeCloseTo(20);
+  store.saveLastFunds(at(20.5, 29.97));
+  expect(moneyMoved(store.lastFunds(), at(10.5, 19.9))).toBeCloseTo(-10);
+  expect(moneyMoved(store.lastFunds(), at(1.5, 29.97))).toBe(0); // buying, not filled yet
+  expect(moneyMoved(store.lastFunds(), at(1.5, 29.9, 2))).toBe(0); // bought
+  expect(moneyMoved(null, at(20, 30))).toBe(0);
 });
 
 it("writes a report once a day after the close", () => {

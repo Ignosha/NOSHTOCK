@@ -16,7 +16,7 @@
 import { dailyReport } from "./report";
 import { paperBreakout, paperPass } from "./paperDesk";
 import { phoneAnswers, phoneOn, readAnswer, tellPhone } from "../phone";
-import { dayStart, lostTooMuch, readWallet } from "../wallet";
+import { dayStart, lostTooMuch, moneyMoved, readWallet } from "../wallet";
 import { buildDossier, forAnalyst } from "./dossier";
 import type { Proposal } from "./analyst";
 import { applyReview, FREE_AI, secondOpinion } from "./local";
@@ -385,7 +385,8 @@ async function cryptoPass(acct: AccountView, policy: Policy) {
   if (held || !trendBuys(t, policy.earlyBitcoin) || justSent("buy", TREND_COIN)) return;
   const q = await getQuote(TREND_COIN);
   const dollars = Math.min(acct.equity * policy.cryptoPct, store.policy().maxOrderNotional, (spendable(acct) ?? 0) * 0.97) * 0.98;
-  if (policy.parkIdle && (await unpark(acct, policy, dollars))) return;
+  // With enough cash already, Bitcoin does not wait for the stock market to open.
+  if (policy.parkIdle && dollars < acct.equity * policy.cryptoPct * 0.8 && (await unpark(acct, policy, dollars))) return;
   if (dollars < MIN_FRACTIONAL_ORDER_USD) {
     say("warn", `Crypto: only $${Math.max(0, dollars).toFixed(2)} is free, and the smallest order is $${MIN_FRACTIONAL_ORDER_USD}.`);
     return;
@@ -682,7 +683,18 @@ async function wholeAccount(): Promise<void> {
   const w = await readWallet();
   if (w.total == null) return;
   store.addSnapshot(w.total, "combined");
-  const start = dayStart(w.total);
+  const known = store.dayStart();
+  let start = dayStart(w.total);
+  const moved = moneyMoved(store.lastFunds(), w.robinhood);
+  store.saveLastFunds(w.robinhood);
+  if (moved) {
+    if (known?.day === start.day) store.saveDayStart((start = { ...start, total: start.total + moved }));
+    const scope = store.accountScope(store.settings());
+    const day = store.day(scope);
+    if (day.startEquity != null) store.saveDay(scope, { ...day, startEquity: day.startEquity + moved });
+    say("info", `$${Math.abs(moved).toFixed(2)} was ${moved > 0 ? "added to" : "taken out of"} Robinhood. It is not counted as a ${moved > 0 ? "gain" : "loss"}.`);
+    await nativeLedger.append({ kind: "funds", moved });
+  }
   if (start.stopped || !lostTooMuch(start.total, w.total)) return;
   store.saveDayStart({ ...start, stopped: true });
   const midnight = new Date();

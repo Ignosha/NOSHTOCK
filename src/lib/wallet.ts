@@ -26,6 +26,19 @@ export async function readWallet(account?: AccountView): Promise<Wallet> {
   }
 }
 
+export interface Funds { cash: number; equity: number; held: string }
+export const fundsOf = (a: AccountView): Funds | null =>
+  a.cash == null || a.equity == null ? null : { cash: a.cash, equity: a.equity, held: a.positions.map((p) => `${p.symbol}:${p.quantity}`).sort().join("|") };
+
+/** Money added (or taken out, below zero) since the last reading: cash and total moved together while nothing was bought or sold. */
+export function moneyMoved(before: Funds | null, account: AccountView): number {
+  const now = fundsOf(account);
+  if (!before || !now || before.held !== now.held) return 0;
+  const cash = now.cash - before.cash;
+  // An order on its way takes cash but leaves the total alone.
+  return Math.abs(cash) >= 1 && Math.abs(now.equity - before.equity - cash) <= Math.max(0.25, Math.abs(cash) * 0.1) ? cash : 0;
+}
+
 export interface DayStart { day: string; total: number; stopped: boolean }
 
 /** Today's opening total, kept from the first reading of the day. */
