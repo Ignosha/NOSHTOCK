@@ -13,7 +13,7 @@ beforeEach(() => {
   vi.stubGlobal("localStorage", { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => m.set(k, v) });
 });
 const now = 1_800_000_000_000;
-const policy = { ...DEFAULT_POLICY, ...SMALL_ACCOUNT_LIMITS };
+const policy = { ...DEFAULT_POLICY, ...SMALL_ACCOUNT_LIMITS, shortTerm: false };
 
 describe("news guard", () => {
   const item = (title: string, publisher = "A", related = ["TEST"], age = 1) => ({ title, publisher, url: title, publishedAt: now - age * 3600_000, related });

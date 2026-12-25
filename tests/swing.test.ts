@@ -40,7 +40,7 @@ describe("the short-term plan", () => {
     const want = (d: boolean, b: boolean) => { const w = weights(d, b); return { QQQ: w.dip, IBIT: w.bitcoin }; };
     const h = (symbol: string, dollars: number, o = {}) => ({ symbol, dollars, today: false, keep: false, ...o });
     expect(steps(30, 20.5, want(true, false), [h("SPY", 9.5)], "SPY")).toEqual([{ symbol: "SPY", side: "sell", dollars: 9.5, all: true }]);
-    expect(steps(30, 30, want(true, false), [], "SPY")[0]).toMatchObject({ symbol: "QQQ", side: "buy", dollars: 29.1 });
+    expect(steps(30, 30, want(true, false), [], "SPY")[0]).toMatchObject({ symbol: "QQQ", side: "buy", dollars: expect.closeTo(29.1, 5) });
     // Bitcoin alone fits in the cash, so SPY stays.
     expect(steps(30, 21.5, want(false, true), [h("SPY", 8.5)], "SPY")).toEqual([{ symbol: "IBIT", side: "buy", dollars: 21, all: false }]);
     expect(steps(30, 1, want(false, false), [h("QQQ", 29)], "SPY")).toEqual([{ symbol: "QQQ", side: "sell", dollars: 29, all: true }]);

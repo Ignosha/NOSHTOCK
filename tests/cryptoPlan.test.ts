@@ -50,7 +50,7 @@ describe("buying Bitcoin's early rises", () => {
 
 describe("the gate on crypto orders", () => {
   const t = now;
-  const policy = focusPolicy(DEFAULT_POLICY, 10);
+  const policy = focusPolicy({ ...DEFAULT_POLICY, shortTerm: false }, 10);
   const price = 50_000;
   const intent = (o: Partial<OrderIntent>, usd: number): OrderIntent => ({ id: "t", createdAt: t, origin: "trend", venue: "robinhood", instrument: "crypto", symbol: "BTC-USD", side: "buy", quantity: usd / price, orderType: "market", limitPrice: null, estPrice: price, ...o });
   const up = { close: 52_000, average: 50_000, gap: 0.04, buyAbove: 51_500, sellBelow: 48_500, fast: 50_000, rising: true, at: t };
