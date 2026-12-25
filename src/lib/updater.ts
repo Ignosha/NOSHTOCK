@@ -80,6 +80,8 @@ async function report() {
 
 export function startUpdater(): () => void {
   void report().catch(() => undefined);
+  const pulse = setInterval(() => void nativeUpdate.alive().catch(() => undefined), 20_000);
+  void nativeUpdate.alive().catch(() => undefined);
   const touch = () => { touched = Date.now(); };
   window.addEventListener("pointerdown", touch);
   window.addEventListener("keydown", touch);
@@ -91,6 +93,7 @@ export function startUpdater(): () => void {
   return () => {
     window.removeEventListener("pointerdown", touch);
     window.removeEventListener("keydown", touch);
+    clearInterval(pulse);
     clearTimeout(first);
     clearInterval(every);
     clearInterval(wait);

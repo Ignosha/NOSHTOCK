@@ -20,7 +20,8 @@
         "minWidth": 1100,
         "minHeight": 720,
         "decorations": false,
-        "center": true
+        "center": true,
+        "backgroundThrottling": "disabled"
       }
     ],
     "security": {

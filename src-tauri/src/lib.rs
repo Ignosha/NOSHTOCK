@@ -33,6 +33,7 @@ pub mod phone;
 pub mod host;
 pub mod ledger;
 pub mod ownership;
+pub mod pulse;
 pub mod record;
 pub mod update;
 
@@ -635,6 +636,7 @@ pub fn run() {
             update::update_download,
             update::update_install,
             update::update_loaded,
+            pulse::page_alive,
             crypto_report,
             engine_config,
             engine_status,
@@ -677,6 +679,7 @@ pub fn run() {
         ])
         .setup(|app| {
             update::started(app.handle());
+            pulse::watch(app.handle().clone());
             // Without the engine the feeds never connect, and that already blocks every new order.
             if let Err(e) = host::set(app.handle().clone()).and_then(engine::start) {
                 eprintln!("engine: {e}");

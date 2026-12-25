@@ -130,6 +130,8 @@ export const nativeUpdate = {
   /** Quits the app. The new version opens by itself. */
   install: () => invoke<void>("update_install"),
   loaded: () => invoke<UpdateOutcome | null>("update_loaded"),
+  /** Tells the program that this page still works. Silence makes it load the page again. */
+  alive: () => invoke<void>("page_alive"),
 };
 
 /** Nosh X desk bridge (local MCP server that relays tool calls to this page). */
