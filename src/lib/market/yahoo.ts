@@ -69,6 +69,8 @@ function toQuote(symbol: string, meta: Record<string, any>, readAt: number): Quo
     readAt,
     source: SOURCE,
     dayVolume: Number.isFinite(meta.regularMarketVolume) ? meta.regularMarketVolume : null,
+    dayHigh: Number.isFinite(meta.regularMarketDayHigh) ? meta.regularMarketDayHigh : null,
+    dayLow: Number.isFinite(meta.regularMarketDayLow) ? meta.regularMarketDayLow : null,
     fiftyTwoWeekHigh: Number.isFinite(meta.fiftyTwoWeekHigh) ? meta.fiftyTwoWeekHigh : null,
     fiftyTwoWeekLow: Number.isFinite(meta.fiftyTwoWeekLow) ? meta.fiftyTwoWeekLow : null,
     regularOpen: reg?.start ? reg.start * 1000 : null,

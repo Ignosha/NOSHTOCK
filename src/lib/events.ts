@@ -1,4 +1,5 @@
 /** Bridge to the native crypto checks and the event-contract desk. */
+import { BITCOIN_FUND } from "./quant/swing";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { isDesktop, nativeLedger } from "./native";
@@ -8,6 +9,8 @@ import { store } from "./settings";
 export interface NativeCheck { id: string; label: string; value: string; limit: string; ok: boolean; reason: string }
 export interface CryptoReport { checks: NativeCheck[]; imbalance: number | null; open_interest: number | null; fear_greed: number | null; mood: string | null; tvl_7d: number | null; regime: string | null; volatility: number | null; hurst: number | null; rsi: number | null }
 export interface Bet {
+  /** Dollars Kalshi charged. */
+  fee: number;
   id: string; ticker: string; event: string; title: string; live: boolean; yes: boolean; price: number; contracts: number; p_raw: number; p_used: number;
   kind: string; source: string; placed_at: number; state: string; order_id: string | null; filled: number; won: boolean | null; pnl: number | null; resolved_at: number | null;
 }
@@ -110,7 +113,7 @@ export async function syncEngine(running: boolean, account?: AccountView | null,
 }
 
 const liveDesk = () => { const s = store.settings(); return s.venue === "robinhood" && s.autonomy === "autopilot" && !store.killSwitch(); };
-const context = (a: AccountView | null) => ({ live: eventsLive(), otherEquity: a?.equity ?? 5, held: (a?.positions ?? []).filter((p) => p.instrument === "crypto").map((p) => p.symbol) });
+const context = (a: AccountView | null) => ({ live: eventsLive(), otherEquity: a?.equity ?? 5, held: (a?.positions ?? []).filter((p) => p.instrument === "crypto" || p.symbol === BITCOIN_FUND).map((p) => (p.symbol === BITCOIN_FUND ? "BTC-USD" : p.symbol)) });
 
 async function recorded(r: EventReport): Promise<EventReport> {
   for (const bet of r.changed) await nativeLedger.append({ kind: "event-contract", bet });

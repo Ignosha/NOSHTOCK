@@ -52,7 +52,7 @@ it("writes a report once a day after the close", () => {
   const now = Date.UTC(2026, 11, 24, 22);
   const bet = (over: Partial<Bet>) => ({ live: true, filled: 3, won: true, pnl: 1.2, resolved_at: now / 1000 - 60, yes: false, title: "Chicago", ...over }) as Bet;
   const grade = { kind: "lag", stage: "trial", real_bets: 1, real_won: 1, real_pnl: 1.2, paper_bets: 0, paper_won: 0, average: 0.5 } as Grade;
-  const r = writeReport({ robinhood: account, kalshi, why: "", total: 19.94 }, 19, [bet({}), bet({ live: false, pnl: 99 }), bet({ resolved_at: 5 })], [grade], [], now);
+  const r = writeReport({ robinhood: account, kalshi, why: "", total: 19.94 }, 19, [bet({}), bet({ live: false, pnl: 99 }), bet({ resolved_at: 5 })], [grade], [], null, now);
   expect(r.title).toBe("NOSHTOCK today: +$0.94");
   expect(r.text).toContain("Real bets settled in 24 hours: 1, won 1, result +$1.20.");
   expect(r.text).not.toContain("99");

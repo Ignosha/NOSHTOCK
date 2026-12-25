@@ -14,7 +14,10 @@
  *        autopilot → send GO orders; HOLD and NO-GO are never sent
  */
 import { dailyReport } from "./report";
-import { paperBreakout, paperPass } from "./paperDesk";
+import { trackBench } from "../records";
+import { paperBreakout, paperPass, paperTrades } from "./paperDesk";
+import { ideaPass, testIdeas } from "./ideaDesk";
+import { swingBought, swingRead } from "./swing";
 import { phoneAnswers, phoneOn, readAnswer, tellPhone } from "../phone";
 import { dayStart, lostTooMuch, moneyMoved, readWallet } from "../wallet";
 import { buildDossier, forAnalyst } from "./dossier";
@@ -272,7 +275,7 @@ async function sellWhatIsDue(policy: Policy) {
     if (testing && pos.symbol === TREND_COIN) continue; // the test sells its own coins
     try {
       const sleeve = marks.sleeve(scope, pos.symbol, policy);
-      if (sleeve === "core" || justSent("sell", pos.symbol) || store.owner().keep.includes(pos.symbol)) continue;
+      if (sleeve === "core" || (sleeve === "swing" && policy.shortTerm) || justSent("sell", pos.symbol) || store.owner().keep.includes(pos.symbol)) continue;
       if (sleeve === "trend") {
         await sellTrend(pos);
         continue;
@@ -334,7 +337,7 @@ const holdsBitcoin = (acct: AccountView) => acct.positions.some((p) => p.symbol 
 
 /** Growth core: build SPY up to its share of the account and hold it. Only money parked here for Bitcoin is ever sold. */
 async function corePass(acct: AccountView, policy: Policy) {
-  if (!(policy.corePct > 0) || !acct.equity || justSent("buy", CORE_SYMBOL)) return;
+  if (policy.shortTerm || !(policy.corePct > 0) || !acct.equity || justSent("buy", CORE_SYMBOL)) return;
   const held = acct.positions.find((p) => p.symbol === CORE_SYMBOL && p.instrument === "equity");
   const price = held ? (await getQuote(CORE_SYMBOL)).price : 0;
   const share = spyShare(policy, policy.parkIdle ? await readTrend().catch(() => null) : null, holdsBitcoin(acct));
@@ -369,9 +372,27 @@ async function unpark(acct: AccountView, policy: Policy, dollars: number): Promi
   return false;
 }
 
+/** Days, not months: Nasdaq dips and Bitcoin's fund, decided just before the close. */
+async function swingPass(acct: AccountView, policy: Policy) {
+  if (!policy.shortTerm || !acct.equity || testing) return;
+  const cash = spendable(acct) ?? 0;
+  const view = await swingRead(policy, { equity: acct.equity, cash, positions: acct.positions }, store.owner().keep, CORE_SYMBOL);
+  cryptoNote = view.words;
+  say("info", view.words);
+  for (const s of view.steps) {
+    if (justSent(s.side, s.symbol)) continue;
+    const price = view.quotes[s.symbol]!.price;
+    const own = acct.positions.find((p) => p.symbol === s.symbol)?.quantity ?? 0;
+    const quantity = s.side === "sell" ? (s.all ? own : Math.min(own, Math.floor((s.dollars / price) * 1e6) / 1e6)) : Math.floor((Math.min(s.dollars, store.policy().maxOrderNotional * 0.99) / price) * 1e6) / 1e6;
+    if (!(quantity > 0)) continue;
+    const item = await send({ ...intentBase(s.symbol), origin: s.side === "buy" ? "swing" : "exit-rule", instrument: "equity", side: s.side, quantity, orderType: "market", limitPrice: null, estPrice: price, thesis: s.symbol === CORE_SYMBOL ? "Money held long term in SPY moves to the short-term plan." : view.words }, null, null);
+    if (item.status === "sent" && s.side === "buy") swingBought(s.symbol);
+  }
+}
+
 /** Bitcoin while its trend is up; SPY or cash while it is not. It always says which, and why. */
 async function cryptoPass(acct: AccountView, policy: Policy) {
-  if (!(policy.cryptoPct > 0) || !acct.equity || testing) return;
+  if (policy.shortTerm || !(policy.cryptoPct > 0) || !acct.equity || testing) return;
   const t = await readTrend();
   if (!t) {
     say("warn", "Crypto: Bitcoin's daily prices could not be read, so nothing was bought.");
@@ -695,6 +716,7 @@ async function wholeAccount(): Promise<void> {
     say("info", `$${Math.abs(moved).toFixed(2)} was ${moved > 0 ? "added to" : "taken out of"} Robinhood. It is not counted as a ${moved > 0 ? "gain" : "loss"}.`);
     await nativeLedger.append({ kind: "funds", moved });
   }
+  await trackBench(w.total, moved).catch(() => undefined); // tried again in 5 minutes
   if (start.stopped || !lostTooMuch(start.total, w.total)) return;
   store.saveDayStart({ ...start, stopped: true });
   const midnight = new Date();
@@ -760,8 +782,8 @@ export async function runCycle(): Promise<void> {
     ensureSweep();
     let acct = await exitsPass(policy);
     if (acct.equity != null) store.addSnapshot(acct.equity, acct.venue);
-    if (policy.corePct > 0 || policy.moonshotPct > 0 || policy.cryptoPct > 0 || policy.events) {
-      for (const pass of [corePass, moonshotPass, cryptoPass, eventsPass]) {
+    if (policy.corePct > 0 || policy.moonshotPct > 0 || policy.cryptoPct > 0 || policy.shortTerm || policy.events) {
+      for (const pass of [swingPass, corePass, moonshotPass, cryptoPass, eventsPass]) {
         await pass(acct, policy).catch((e) => say("warn", `Growth plan: ${reason(e)}`));
         acct = await readAccount();
       }
@@ -914,7 +936,8 @@ function beat() {
     nextWhole = now + 5 * 60_000;
     void wholeAccount().catch((e) => say("warn", `Whole account: ${reason(e)}`)).then(dailyReport).catch((e) => say("warn", `Daily report: ${reason(e)}`));
     ensureSweep();
-    void paperPass().catch(() => undefined); // Paper only; a missed reading is tried again in 5 minutes.
+    void paperPass().then(() => ideaPass(Date.now(), paperTrades().filter((t) => t.kind === "idea" && t.closed == null))).catch(() => undefined);
+    void testIdeas().then((x) => x && say("info", x), () => undefined); // Paper only; a missed reading is tried again in 5 minutes.
   }
   if (now >= nextCycle && !busy) {
     nextCycle = now + Math.max(5, store.settings().cycleMinutes) * 60_000;

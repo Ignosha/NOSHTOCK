@@ -25,6 +25,8 @@ export interface Quote {
   readAt: number;
   source: string;
   dayVolume: number | null;
+  dayHigh?: number | null;
+  dayLow?: number | null;
   fiftyTwoWeekHigh: number | null;
   fiftyTwoWeekLow: number | null;
   regularOpen: number | null; // epoch ms, current regular session

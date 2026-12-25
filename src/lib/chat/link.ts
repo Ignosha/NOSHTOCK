@@ -12,6 +12,7 @@ import { updater } from "../updater";
 import { buildReport } from "../agent/report";
 import { paperRecords } from "../agent/paperDesk";
 import { readWallet } from "../wallet";
+import { versus } from "../records";
 import { CHAT_TOOLS, mcpList } from "./spec";
 
 const MAX_REPLY = 40_000;
@@ -61,8 +62,9 @@ const run: Record<string, (a: any) => Promise<unknown>> = {
       neverSellByItself: o.keep,
       robinhood: robinhood.state,
       wholeAccount: await readWallet().then((w) => ({ total: w.total, robinhood: w.robinhood.equity, kalshi: w.kalshi ? { cash: w.kalshi.cash, openBetsAtCost: w.kalshi.open, wonNotPaidYet: w.kalshi.owed } : w.why, startedToday: store.dayStart()?.total ?? null }), failed),
+      againstHoldingSpy: await readWallet().then((w) => versus(w.total)).catch(failed),
       account: await account().catch(failed),
-      bitcoinPlan: autopilot.cryptoNote() || null,
+      plan: autopilot.cryptoNote() || null,
       waitingForApproval: waiting(),
       latest: autopilot.log().slice(-15).map((l) => ({ at: at(l.t), level: l.level, text: l.text })),
     };

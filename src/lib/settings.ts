@@ -74,6 +74,7 @@ const K = {
   owner: "noshtock.owner",
   dayStart: "noshtock.dayStart",
   funds: "noshtock.lastFunds",
+  bench: "noshtock.bench",
   report: "noshtock.lastReport",
 };
 
@@ -111,6 +112,9 @@ export interface Owner {
 export const store = {
   dayStart: (): { day: string; total: number; stopped: boolean } | null => { const d = read(K.dayStart, { day: "", total: 0, stopped: false }); return d.day ? d : null; },
   saveDayStart: (d: { day: string; total: number; stopped: boolean }) => localStorage.setItem(K.dayStart, JSON.stringify(d)),
+  /** Units of SPY the same money would have bought. */
+  bench: (): { since: number; units: number; put: number } | null => { const b = read(K.bench, { since: 0, units: 0, put: 0 }); return b.units > 0 ? b : null; },
+  saveBench: (b: { since: number; units: number; put: number }) => localStorage.setItem(K.bench, JSON.stringify(b)),
   lastFunds: (): { cash: number; equity: number; held: string } | null => { const f = read(K.funds, { cash: NaN, equity: 0, held: "" }); return Number.isFinite(f.cash) ? f : null; },
   saveLastFunds: (a: { cash: number | null; equity: number | null; positions: { symbol: string; quantity: number }[] }) => {
     if (a.cash != null && a.equity != null) localStorage.setItem(K.funds, JSON.stringify({ cash: a.cash, equity: a.equity, held: a.positions.map((p) => `${p.symbol}:${p.quantity}`).sort().join("|") }));

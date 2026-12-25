@@ -2,7 +2,11 @@ import { Section, fmt, useAsync } from "./ui";
 import { eventsState, type Grade } from "../lib/events";
 import { NAMES } from "../lib/agent/report";
 import { paperRecords } from "../lib/agent/paperDesk";
+import { tested } from "../lib/agent/ideaDesk";
 import { store } from "../lib/settings";
+import { useState } from "react";
+import { readWallet } from "../lib/wallet";
+import { realTrades, saveTrades, versus } from "../lib/records";
 
 const STAGE: Record<Grade["stage"], { word: string; cls: string }> = {
   proven: { word: "Real money, sized by results", cls: "v-GO" },
@@ -15,9 +19,12 @@ const STAGE: Record<Grade["stage"], { word: string; cls: string }> = {
 export default function Scoreboard() {
   const s = useAsync(() => eventsState(), [], 15_000);
   const desk = paperRecords();
+  const ideas = tested();
   const grades = s.data?.grades ?? [];
   const trying = store.policy().unprovenLive && store.policy().eventsLive;
   return (
+    <>
+    <Money />
     <Section title="Real and paper, side by side">
       <p className="muted">Paper runs beside the real account on the same live prices. A Kalshi strategy earns $1 real bets with clear paper profits, and bigger ones with 20 real results. Losing real money ends it.</p>
       <div className="line faint"><span>Strategy</span><span style={{ display: "flex", gap: 24 }}><span style={{ width: 130, textAlign: "right" }}>Real</span><span style={{ width: 130, textAlign: "right" }}>Paper</span></span></div>
@@ -32,6 +39,39 @@ export default function Scoreboard() {
           why={d.closed ? `${fmt.pct(d.average)} a trade, ${fmt.pct(d.overSpy)} ${d.kind === "breakout" ? "against holding cash" : "against holding SPY"}` : "Must win clearly over 30 trades"}
           real="off" paper={d.open + d.closed ? `${fmt.usd(d.pnl)} · ${d.won}/${d.closed} won, ${d.open} open` : "none yet"} />
       ))}
+    </Section>
+    <Section title="Idea tester">
+      {!ideas ? <div className="faint">The first test runs at the next check.</div> : (
+        <>
+          <p className="muted">Last run {ideas.day}: {ideas.tried} ideas on ten years of real prices, {ideas.ideas.length} held up on days they were not chosen on. Those run on paper.</p>
+          {ideas.ideas.map((x) => (
+            <div className="line" key={x.symbol}><span><strong>{x.symbol}</strong> {x.words}<br /><span className="faint">Held {x.last.days.toFixed(0)} days on average</span></span><span className="num">chosen on {x.first.won}/{x.first.trades} · then {x.last.won}/{x.last.trades} won, {fmt.pct(x.last.average)} a trade</span></div>
+          ))}
+        </>
+      )}
+    </Section>
+    </>
+  );
+}
+
+/** You against simply holding SPY, what trading has cost, and the file for taxes. */
+function Money() {
+  const m = useAsync(async () => {
+    const [w, trades] = await Promise.all([readWallet(), realTrades()]);
+    return { against: await versus(w.total), trades };
+  }, [], 60_000);
+  const [msg, setMsg] = useState("");
+  const a = m.data?.against;
+  const known = (m.data?.trades ?? []).filter((t) => t.cost != null);
+  const cost = known.reduce((x, t) => x + t.cost!, 0);
+  return (
+    <Section title="Is it working?">
+      {m.error && <div className="faint">{m.error}</div>}
+      {a ? (
+        <div className="line"><span><strong>{a.you >= a.spy ? "Ahead of" : "Behind"} just holding SPY by {fmt.usd(Math.abs(a.you - a.spy))}</strong><br /><span className="faint">Since {new Date(a.since).toLocaleDateString()}, counting money you added on the day you added it.</span></span><span className="num">you {fmt.usd(a.you)} · SPY {fmt.usd(a.spy)}</span></div>
+      ) : <div className="faint">The comparison with SPY starts at the next check.</div>}
+      {m.data && <div className="line"><span><strong>Trading costs so far</strong><br /><span className="faint">Fees and price gaps on {known.length} of {m.data.trades.length} real trades; the rest have no confirmed price.</span></span><span className="num">{fmt.usd(cost)}</span></div>}
+      <div className="row"><button className="btn sm" onClick={() => { setMsg("Saving…"); saveTrades().then((p) => setMsg(`Saved to ${p}`), (e) => setMsg(String(e instanceof Error ? e.message : e))); }}>Save every real trade as a spreadsheet file</button>{msg && <span role="status" className="faint">{msg}</span>}</div>
     </Section>
   );
 }

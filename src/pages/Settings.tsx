@@ -21,6 +21,8 @@ const POLICY_FIELDS: { group: string; fields: Field[] }[] = [
   {
     group: "Growth plan",
     fields: [
+      { k: "shortTerm", label: "Short-term plan: hold for days, not months", kind: "bool", help: "Buys QQQ when it is near the day's low just before the close and sells near a later day's high. Owns Bitcoin through the IBIT fund while it is above a rising 10-day average. Replaces the SPY core and the Bitcoin settings below." },
+      { k: "swingLeverage", label: "Short-term plan: use the three-times Nasdaq fund (TQQQ)", kind: "bool", help: "About three times the gain and the loss. Worst fall in testing: 47%, against 36% for QQQ." },
       { k: "corePct", label: "Growth core: hold in SPY", kind: "pct", help: "Bought and held through falls. The desk never sells this part." },
       { k: "parkIdle", label: "Keep Bitcoin's money in SPY while its trend is down", kind: "bool", help: "Off keeps it in cash. SPY can fall too, and often falls when Bitcoin does." },
       { k: "moonshotPct", label: "Moonshot: most in one high-risk stock", kind: "pct", help: "0 turns moonshots off. Expect to lose most of this money most of the time." },

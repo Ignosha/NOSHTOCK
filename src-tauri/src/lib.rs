@@ -500,6 +500,19 @@ fn track_record_save(app: AppHandle, live: bool) -> Result<String, String> {
     Ok(path.display().to_string())
 }
 
+/// Save a file the person asked for to Downloads. An older one with the same name is kept.
+#[tauri::command]
+fn save_to_downloads(app: AppHandle, name: String, text: String) -> Result<String, String> {
+    if name.len() > 80 || !name.ends_with(".csv") || !name.starts_with("NOSHTOCK ") || name.contains(['/', '\\', ':']) || name.contains("..") {
+        return Err("Not a file name this app writes.".into());
+    }
+    let dir = app.path().download_dir().map_err(|e| e.to_string())?;
+    let stem = name.trim_end_matches(".csv");
+    let path = (1..1000).map(|n| dir.join(if n == 1 { name.clone() } else { format!("{stem} {n}.csv") })).find(|p| !p.exists()).ok_or("Too many copies in Downloads.")?;
+    fs::write(&path, text).map_err(|e| e.to_string())?;
+    Ok(path.display().to_string())
+}
+
 /// A futures order the person asked for. It uses the same limits as the automatic ones.
 #[tauri::command]
 async fn futures_open(app: AppHandle, ticker: String, long: bool, dollars: f64, live: bool) -> Result<String, String> {
@@ -631,6 +644,7 @@ pub fn run() {
             institutions,
             track_record,
             track_record_save,
+            save_to_downloads,
             futures_close,
             open_at_login,
             record_fill,

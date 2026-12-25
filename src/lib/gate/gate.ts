@@ -8,6 +8,7 @@
  *          in Propose mode; Autopilot never sends a HOLD.
  *   GO     every rule passed.
  */
+import { BITCOIN_FUND, DIP, DIP3X } from "../quant/swing";
 import type { LiquidityReading } from "../quant/liquidity";
 import type { Signal } from "../quant/signals";
 import type { OptionContract } from "../market/cboe";
@@ -31,7 +32,7 @@ export interface RuleResult {
 export interface OrderIntent {
   id: string;
   createdAt: number;
-  origin: "analyst" | "person" | "exit-rule" | "rules" | "core" | "moonshot" | "breakout" | "trend" | "test";
+  origin: "analyst" | "person" | "exit-rule" | "rules" | "core" | "moonshot" | "breakout" | "trend" | "swing" | "test";
   venue: "paper" | "robinhood";
   instrument: "equity" | "option" | "crypto";
   symbol: string;
@@ -111,7 +112,8 @@ export function evaluateRules(intent: OrderIntent, ctx: GateContext, now = Date.
   const breakout = intent.origin === "breakout";
   const trend = intent.origin === "trend";
   const test = intent.origin === "test";
-  const maxWeight = test ? 1 : core ? spyShare(p, ctx.trend ?? null, false) + 0.02 : moon ? p.moonshotPct : intent.instrument === "crypto" && p.cryptoPct > 0 ? p.cryptoPct : p.maxPositionPct;
+  const swing = intent.origin === "swing";
+  const maxWeight = test || swing ? 1 : core ? spyShare(p, ctx.trend ?? null, false) + 0.02 : moon ? p.moonshotPct : intent.instrument === "crypto" && p.cryptoPct > 0 ? p.cryptoPct : p.maxPositionPct;
   const minPrice = moon ? 1 : p.minPrice;
   const maxVol = moon ? Math.max(2.5, p.maxAnnualVol) : p.maxAnnualVol;
   const minScore = moon ? Math.max(40, p.minCompositeScore) : p.minCompositeScore;
@@ -185,6 +187,10 @@ export function evaluateRules(intent: OrderIntent, ctx: GateContext, now = Date.
   } else if (opening && p.corePct > 0 && sym === CORE_SYMBOL && intent.origin !== "person") {
     r.push(rule("sleeve", "Growth core", sym, "core only", "NO-GO", "SPY is held by the growth core."));
   }
+  if (opening && swing) {
+    const ok = p.shortTerm && intent.instrument === "equity" && (sym === (p.swingLeverage ? DIP3X : DIP) || sym === BITCOIN_FUND);
+    r.push(rule("sleeve", "Short-term plan", sym, `${p.swingLeverage ? DIP3X : DIP} or ${BITCOIN_FUND}`, ok ? "GO" : "NO-GO", ok ? "Inside the short-term plan." : "The short-term plan is off, or does not buy this."));
+  }
   if (opening && trend) {
     const ok = sym === TREND_COIN && trendBuys(ctx.trend ?? null, p.earlyBitcoin);
     r.push(rule("trend", p.earlyBitcoin ? `${EARLY_DAYS}- or ${TREND_DAYS}-day trend` : `${TREND_DAYS}-day trend`, ctx.trend ? pct(p.earlyBitcoin ? ctx.trend.close / ctx.trend.fast - 1 : ctx.trend.gap) : "unfilled", "> 3% above", ok ? "GO" : "NO-GO", ok ? "Bitcoin's last daily close is above its trend." : "Bitcoin is only bought after a daily close above its trend."));
@@ -193,7 +199,7 @@ export function evaluateRules(intent: OrderIntent, ctx: GateContext, now = Date.
     r.push(rule("test", "Connection test", usd(notional), `≤ ${usd(TEST_LIMIT_USD)} of ${TREND_COIN}`, sym === TREND_COIN && notional <= TEST_LIMIT_USD ? "GO" : "NO-GO", "A tiny order the person asked for, sold again straight away. No strategy is involved."));
   if (opening && ctx.badNews) r.push(rule("news", "Bad news", "found", "none", intent.origin === "person" ? "HOLD" : "NO-GO", ctx.badNews));
 
-  if (opening && !core && intent.instrument !== "crypto" && p.earningsBlackoutDays > 0 && ctx.earnings) {
+  if (opening && !core && !swing && intent.instrument !== "crypto" && p.earningsBlackoutDays > 0 && ctx.earnings) {
     const days = Math.ceil((Date.parse(ctx.earnings) - now) / 86_400_000);
     if (days <= p.earningsBlackoutDays)
       r.push(rule("earnings", "Earnings soon", ctx.earnings, `> ${p.earningsBlackoutDays} days away`, intent.origin === "person" ? "HOLD" : "NO-GO", "A report can move the price sharply overnight, past any stop."));
@@ -248,12 +254,13 @@ export function evaluateRules(intent: OrderIntent, ctx: GateContext, now = Date.
     const s = ctx.signal;
     if (breakout) r.push(rule("score", "Quant composite", String(s?.composite ?? "unfilled"), "any", "SKIP", "A breakout is judged on five-minute volume, not the daily model."));
     else if (trend || test) r.push(rule("score", "Quant composite", String(s?.composite ?? "unfilled"), "any", "SKIP", trend ? "The crypto rule follows the 100-day trend. This score lost money on crypto in testing." : "A test does not need a signal."));
+    else if (swing) r.push(rule("score", "Quant composite", String(s?.composite ?? "unfilled"), "any", "SKIP", "The short-term plan has its own tested signal."));
     else if (core) r.push(rule("score", "Quant composite", String(s?.composite ?? "unfilled"), "any", "SKIP", "The core is held through all conditions."));
     else if (!s || s.composite == null) r.push(rule("score", "Quant composite", "unfilled", `≥ ${minScore}`, "HOLD", "Not enough history to score."));
     else r.push(s.composite >= minScore
       ? rule("score", "Quant composite", String(s.composite), `≥ ${minScore}`, "GO", `Model stance ${s.stance}.`)
       : rule("score", "Quant composite", String(s.composite), `≥ ${minScore}`, intent.origin === "person" ? "HOLD" : "NO-GO", "The model does not support this entry."));
-    if (s?.vol20 != null && !breakout && !trend && !test) r.push(s.vol20 <= maxVol
+    if (s?.vol20 != null && !breakout && !trend && !test && !swing) r.push(s.vol20 <= maxVol
       ? rule("vol", "Realised volatility", pct(s.vol20, 0), `≤ ${pct(maxVol, 0)}`, "GO", "Volatility within tolerance.")
       : rule("vol", "Realised volatility", pct(s.vol20, 0), `≤ ${pct(maxVol, 0)}`, "HOLD", "Too volatile for the policy."));
     if (intent.origin === "analyst") {

@@ -271,12 +271,12 @@ export async function prepare(intent: OrderIntent): Promise<PreparedOrder> {
   }
   const trend = intent.origin === "trend" || (intent.origin === "core" && policy.parkIdle) ? await readTrend().catch(() => null) : null;
   let earnings: string | null = null;
-  if (policy.earningsBlackoutDays > 0 && intent.side === "buy" && intent.instrument !== "crypto" && intent.origin !== "core" && robinhood.state === "connected") {
+  if (policy.earningsBlackoutDays > 0 && intent.side === "buy" && intent.instrument !== "crypto" && intent.origin !== "core" && intent.origin !== "swing" && robinhood.state === "connected") {
     // Funds have no report, and an unread date is recorded as unknown rather than guessed.
     earnings = await robinhood.earnings(rhSymbol(intent.symbol)).then((r) => nextEarnings(r, new Date().toISOString().slice(0, 10)), () => null);
   }
   let badNews: string | null = null;
-  if (policy.newsGuard && intent.side === "buy" && intent.instrument === "equity" && intent.origin !== "core") {
+  if (policy.newsGuard && intent.side === "buy" && intent.instrument === "equity" && intent.origin !== "core" && intent.origin !== "swing") {
     // Headlines that cannot be read are not bad news; every other rule still applies.
     await checkNews(intent.symbol, quote?.changePct ?? 0).catch(() => undefined);
     badNews = blocks()[intent.symbol.toUpperCase()]?.reason ?? null;
@@ -448,10 +448,14 @@ const placed = !["rejected","failed","canceled","cancelled","expired"].includes(
     override: d.verdict === "HOLD" && opts.override,
     by: opts.by,
     venue: i.venue,
+    symbol: i.symbol,
+    side: i.side,
+    quantity: i.quantity,
+    mid: (d.inputs?.brokerQuote as { price: number } | null | undefined)?.price ?? null,
     result,
   });
   if (result.ok) {
-    if (i.side === "buy" && i.instrument !== "option") marks.bought(scope, i.symbol, i.origin === "core" || i.origin === "moonshot" || i.origin === "breakout" || i.origin === "trend" ? i.origin : "active", result.price ?? i.estPrice);
+    if (i.side === "buy" && i.instrument !== "option") marks.bought(scope, i.symbol, i.origin === "core" || i.origin === "moonshot" || i.origin === "breakout" || i.origin === "trend" || i.origin === "swing" ? i.origin : "active", result.price ?? i.estPrice);
     const day = store.day(scope);
     day.trades += 1;
     store.saveDay(scope, day);

@@ -4,6 +4,7 @@ import { nativeLedger, notify } from "../native";
 import { tellPhone } from "../phone";
 import { store } from "../settings";
 import { readWallet, type Wallet } from "../wallet";
+import { versus, type Versus } from "../records";
 import { paperRecords, type PaperRecord } from "./paperDesk";
 
 const usd = (x: number) => `${x < 0 ? "-" : ""}$${Math.abs(x).toFixed(2)}`;
@@ -14,13 +15,14 @@ const STAGE: Record<Grade["stage"], string> = { trial: "small real bets", proven
 
 export interface Report { title: string; text: string }
 
-export function writeReport(w: Wallet, start: number | null, bets: Bet[], grades: Grade[], desk: PaperRecord[], now = Date.now()): Report {
+export function writeReport(w: Wallet, start: number | null, bets: Bet[], grades: Grade[], desk: PaperRecord[], against: Versus | null = null, now = Date.now()): Report {
   const today = bets.filter((b) => b.live && b.filled > 0 && b.resolved_at != null && now / 1000 - b.resolved_at < 86_400);
   const won = today.filter((b) => b.won).length;
   const made = today.reduce((a, b) => a + (b.pnl ?? 0), 0);
   const change = w.total != null && start != null ? w.total - start : null;
   const lines = [
     w.total == null ? `Robinhood ${w.robinhood.equity == null ? "unread" : usd(w.robinhood.equity)}. Kalshi could not be read: ${w.why}` : `Total ${usd(w.total)}${change == null ? "" : ` (${change >= 0 ? "+" : ""}${usd(change)} today)`}: Robinhood ${usd(w.robinhood.equity ?? 0)}, Kalshi ${usd(w.kalshi?.total ?? 0)}.`,
+    against ? `The same money in SPY since ${new Date(against.since).toLocaleDateString("en-US", { month: "short", day: "numeric" })} would be ${usd(against.spy)}, so you are ${usd(Math.abs(against.you - against.spy))} ${against.you >= against.spy ? "ahead" : "behind"}.` : "",
     today.length ? `Real bets settled in 24 hours: ${today.length}, won ${won}, result ${made >= 0 ? "+" : ""}${usd(made)}.` : "No real bets settled in 24 hours.",
     ...today.slice(0, 8).map((b) => `${b.won ? "Won" : "Lost"} ${usd(Math.abs(b.pnl ?? 0))}: ${b.yes ? "Yes" : "No"}, ${b.title}`),
     w.kalshi?.bets.length ? `Still open: ${w.kalshi.bets.length}, cost ${usd(w.kalshi.open)}.` : "",
@@ -32,7 +34,7 @@ export function writeReport(w: Wallet, start: number | null, bets: Bet[], grades
 
 export async function buildReport(): Promise<Report> {
   const [w, s] = await Promise.all([readWallet(), eventsState()]);
-  return writeReport(w, store.dayStart()?.total ?? null, s.bets, s.grades, paperRecords());
+  return writeReport(w, store.dayStart()?.total ?? null, s.bets, s.grades, paperRecords(), await versus(w.total).catch(() => null));
 }
 
 /** 4:20 PM New York time, once a day, or as soon as the app runs after that. */

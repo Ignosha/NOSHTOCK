@@ -47,6 +47,8 @@ export interface Policy {
   moonshotPct: number; // most of equity in one high-risk stock; 0 = off
   cryptoPct: number; // of equity in Bitcoin while its trend is up; 0 = off
   earlyBitcoin: boolean; // also buy Bitcoin above a rising 20-day average, not only above the 100-day
+  shortTerm: boolean; // hold for days: Nasdaq dips and Bitcoin through a fund, instead of SPY and coins for months
+  swingLeverage: boolean; // dips through the three-times Nasdaq fund
   cryptoFocus: boolean; // crypto first: no moonshots, news buys or stock research
   parkIdle: boolean; // Bitcoin's share waits in SPY, not cash, while its trend is down
   cryptoBreakouts: boolean; // buy five-minute volume jumps; fees made these lose in testing
@@ -100,6 +102,8 @@ export const DEFAULT_POLICY: Policy = {
   moonshotPct: 0,
   cryptoPct: 0,
   earlyBitcoin: true,
+  shortTerm: true,
+  swingLeverage: false,
   cryptoFocus: false,
   parkIdle: false,
   cryptoBreakouts: false,
@@ -165,7 +169,7 @@ export function focusPolicy(p: Policy, equity: number | null): Policy {
 /** The order cap for this much equity. It never falls below $3, which Robinhood's minimum needs. */
 export function orderCap(p: Policy, equity: number | null): number {
   if (!(p.maxOrderPct > 0) || !equity || equity <= 0) return p.maxOrderNotional;
-  return Math.max(3, Math.round(equity * p.maxOrderPct * 100) / 100);
+  return Math.max(3, Math.round(equity * (p.shortTerm ? Math.max(0.98, p.maxOrderPct) : p.maxOrderPct) * 100) / 100);
 }
 
 export async function sha256Hex(text: string): Promise<string> {

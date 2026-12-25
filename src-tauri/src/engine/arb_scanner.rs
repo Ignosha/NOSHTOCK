@@ -62,6 +62,13 @@ fn exhaustive(g: &[Market]) -> bool {
     covered.is_some_and(|c| end <= c + 1e-6)
 }
 
+/// Everything in a ticker but its last number. One event can hold several ladders,
+/// such as each team's margin or each player's yards, and rungs of different
+/// ladders promise nothing about each other.
+fn ladder_of(m: &Market) -> &str {
+    m.ticker.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.')
+}
+
 /// The cheapest contradiction in one event, whether or not it is cheap enough.
 pub fn cheapest(g: &[Market]) -> Option<Found> {
     let event = g.first()?.event.clone();
@@ -79,7 +86,12 @@ pub fn cheapest(g: &[Market]) -> Option<Found> {
     }
     for (kind, up) in [("greater", true), ("greater_or_equal", true), ("less", false), ("less_or_equal", false)] {
         let strike = |m: &Market| if up { m.floor } else { m.cap };
-        let mut ladder: Vec<&Market> = g.iter().filter(|m| m.kind == kind && strike(m).is_some()).collect();
+        let all: Vec<&Market> = g.iter().filter(|m| m.kind == kind && strike(m).is_some()).collect();
+        let mut stems: Vec<&str> = all.iter().map(|m| ladder_of(m)).collect();
+        stems.sort_unstable();
+        stems.dedup();
+        for stem in stems {
+        let mut ladder: Vec<&Market> = all.iter().copied().filter(|m| ladder_of(m) == stem).collect();
         ladder.sort_by(|a, b| strike(a).unwrap_or(0.0).total_cmp(&strike(b).unwrap_or(0.0)));
         if !up {
             ladder.reverse();
@@ -94,6 +106,7 @@ pub fn cheapest(g: &[Market]) -> Option<Found> {
             if m.yes_ask.is_some_and(|a| easy.and_then(|e| e.yes_ask).map_or(true, |x| a < x)) {
                 easy = Some(m);
             }
+        }
         }
     }
     best
@@ -161,12 +174,15 @@ async fn fire(d: &Desk<'_>, f: &Found, ms: &[Market], r: &mut Report) -> Result<
     Ok(format!("bought all {} legs for ${:.2}", legs.len(), f.cost))
 }
 
+/// Contracts closing within this long are searched.
+const SPAN: i64 = 21 * 86_400;
+
 async fn universe(db: &Path) -> Result<Vec<Found>, String> {
     let mut groups: HashMap<String, Vec<Market>> = HashMap::new();
     let mut cursor = String::new();
-    for _ in 0..6 {
+    for _ in 0..30 {
         let at = now();
-        let (ms, next) = kalshi::page(db, &format!("limit=1000&mve_filter=exclude&min_close_ts={at}&max_close_ts={}{}", at + 86_400, if cursor.is_empty() { String::new() } else { format!("&cursor={cursor}") })).await?;
+        let (ms, next) = kalshi::page(db, &format!("limit=1000&mve_filter=exclude&min_close_ts={at}&max_close_ts={}{}", at + SPAN, if cursor.is_empty() { String::new() } else { format!("&cursor={cursor}") })).await?;
         for m in ms.into_iter().filter(|m| (m.status == "active" || m.status == "open") && !m.kind.is_empty()) {
             groups.entry(m.event.clone()).or_default().push(m);
         }
@@ -178,13 +194,13 @@ async fn universe(db: &Path) -> Result<Vec<Found>, String> {
     }
     let mut found: Vec<Found> = groups.values().filter_map(|g| cheapest(g)).filter(|f| f.cost < 1.05).collect();
     found.sort_by(|a, b| a.cost.total_cmp(&b.cost));
-    engine().note("arb", format!("{} events checked, {} close to a contradiction", groups.len(), found.len()));
+    engine().note("arb", format!("{} events closing within 3 weeks checked, {} close to a contradiction", groups.len(), found.len()));
     let mut room = 90;
     found.retain(|f| { let fits = f.legs.len() <= room; if fits { room -= f.legs.len(); } fits });
     Ok(found)
 }
 
-/// Every event closing within a day is read every five minutes. The ones close
+/// Every event closing within three weeks is read every 15 minutes. The ones close
 /// to a contradiction are read again every two seconds.
 pub async fn run(db: PathBuf) {
     let mut near: Vec<Found> = vec![];
@@ -193,7 +209,7 @@ pub async fn run(db: PathBuf) {
     let mut tried: HashMap<String, i64> = HashMap::new();
     loop {
         tokio::time::sleep(Duration::from_millis(250)).await;
-        if now() - read_at > 300 {
+        if now() - read_at > 900 {
             read_at = now();
             match universe(&db).await {
                 Ok(f) => {
@@ -263,12 +279,15 @@ mod tests {
 
     #[test]
     fn a_ladder_must_fall_as_strikes_rise() {
-        let g = vec![m("L", "greater", Some(98.0), None, 0.40, 0.42), m("H", "greater", Some(100.0), None, 0.55, 0.57)];
+        let g = vec![m("K-T98", "greater", Some(98.0), None, 0.40, 0.42), m("K-T100", "greater", Some(100.0), None, 0.55, 0.57)];
         let f = cheapest(&g).unwrap();
-        assert_eq!((f.legs[0].ticker.as_str(), f.legs[0].yes, f.legs[1].yes), ("L", true, false));
+        assert_eq!((f.legs[0].ticker.as_str(), f.legs[0].yes, f.legs[1].yes), ("K-T98", true, false));
         assert!((f.cost - (0.42 + 0.45 + 0.02 + 0.02)).abs() < 1e-9);
-        let fine = vec![m("L", "greater", Some(98.0), None, 0.55, 0.57), m("H", "greater", Some(100.0), None, 0.40, 0.42)];
+        let fine = vec![m("K-T98", "greater", Some(98.0), None, 0.55, 0.57), m("K-T100", "greater", Some(100.0), None, 0.40, 0.42)];
         assert!(cheapest(&fine).unwrap().cost > 1.0);
+        // Two teams' margins share an event, but one says nothing about the other.
+        let teams = vec![m("K-PHI3", "greater", Some(3.5), None, 0.20, 0.22), m("K-DAL7", "greater", Some(7.5), None, 0.55, 0.57)];
+        assert!(cheapest(&teams).is_none());
         let mut empty = g.clone();
         empty[1].bid_size = 0.0;
         assert!(cheapest(&empty).is_none());
