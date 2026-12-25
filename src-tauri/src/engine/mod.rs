@@ -590,10 +590,10 @@ mod tests {
                 check("futures", btc.is_some_and(|m| (m.bid / m.unit / spot - 1.0).abs() < 0.01), format!("{} markets, spot {spot:.0}, {btc:?}", ms.len()));
                 println!("     others: {:?}", ms.iter().map(|m| m.ticker.as_str()).take(25).collect::<Vec<_>>());
                 if let Some(m) = btc {
-                    let gap = futures::read_gap(&db).await;
-                    check("futures trend", gap.is_ok(), format!("{gap:?}"));
+                    let trend = futures::read_trend(&db).await;
+                    check("futures trend", trend.is_ok(), format!("{trend:?}"));
                     // What the plan would do right now, on paper; a plain test order when it would wait.
-                    let forced = gap.ok().and_then(futures::idea).unwrap_or(futures::Idea { long: true, stop: 0.01, target: 0.03, why: "Test on paper", trend: false });
+                    let forced = trend.ok().and_then(|t| futures::idea(&t, true)).unwrap_or(futures::Idea { long: true, stop: 0.01, target: 0.03, why: "Test on paper", trend: false });
                     let asked = (!forced.trend).then_some(5.0);
                     match futures::open(&db, m, &forced, false, asked).await {
                         Ok(t) => {
