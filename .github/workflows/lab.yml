@@ -2,11 +2,29 @@ name: Kalshi lab
 on: { push: { branches: ["claude/kalshi-lab"] } }
 permissions: { contents: read, actions: read }
 jobs:
-  poly:
+  why:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    steps:
+      - run: |
+          t=$(( ($(date +%s)/900)*900 - 900 ))
+          curl -s "https://gamma-api.polymarket.com/events?slug=btc-updown-15m-$t" | cut -c1-1500; echo
+          id=$(curl -s "https://gamma-api.polymarket.com/events?slug=btc-updown-15m-$t" | python3 -c "import sys,json;print(json.loads(json.load(sys.stdin)[0]['markets'][0]['clobTokenIds'])[0])")
+          curl -s -w '\n%{http_code}\n' "https://clob.polymarket.com/prices-history?market=$id&interval=max&fidelity=1" | cut -c1-600
+          curl -s -w '\n%{http_code}\n' "https://clob.polymarket.com/midpoint?token_id=$id" | cut -c1-600
+  sell:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { path: /tmp/rows, run-id: 51585873096, github-token: "${{ github.token }}" }
-      - run: python3 -m venv v && v/bin/pip install -q aiohttp numpy && cd lab && ../v/bin/python -u poly.py
+      - run: python3 -m venv v && v/bin/pip install -q aiohttp numpy && cd lab && ../v/bin/python -u sell.py
+  econ:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m venv v && v/bin/pip install -q aiohttp numpy && cd lab && ../v/bin/python -u econ.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: econ, path: /tmp/econ.pkl, retention-days: 14 }
