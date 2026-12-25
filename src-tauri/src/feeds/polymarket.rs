@@ -1,7 +1,7 @@
 //! Polymarket's public odds, read only. A second opinion on a Kalshi price;
 //! nothing is ever traded there.
 
-use super::{get, num};
+use super::{get, get_now, num};
 use serde::Serialize;
 use serde_json::Value;
 use std::path::Path;
@@ -57,10 +57,41 @@ pub async fn search(db: &Path, text: &str) -> Result<Vec<Odds>, String> {
     Ok(read(&get(db, &format!("https://gamma-api.polymarket.com/public-search?q={q}&limit_per_type=10&events_status=active"), 60).await?))
 }
 
+/// The "Up" side of the 15-minute contract on this coin that began at `start`.
+pub async fn up_token(coin: &str, start: i64) -> Result<String, String> {
+    let v = get_now(&format!("https://gamma-api.polymarket.com/events?slug={}-updown-15m-{start}", coin.to_ascii_lowercase())).await?;
+    token(&v).ok_or(format!("Polymarket has no {coin} contract for this quarter hour"))
+}
+fn token(v: &Value) -> Option<String> {
+    let m = &v[0]["markets"][0];
+    let i = list(&m["outcomes"]).iter().position(|n| n.as_str() == Some("Up"))?;
+    list(&m["clobTokenIds"]).get(i)?.as_str().filter(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_digit())).map(String::from)
+}
+
+/// The middle of the best offers, or an error when they are too far apart to mean a price.
+pub async fn middle(token: &str) -> Result<f64, String> {
+    between(&get_now(&format!("https://clob.polymarket.com/book?token_id={token}")).await?).ok_or("Polymarket's offers are too far apart".into())
+}
+fn between(v: &Value) -> Option<f64> {
+    let prices = |k: &str| v[k].as_array().into_iter().flatten().filter_map(|x| num(&x["price"])).collect::<Vec<_>>();
+    let (bid, ask) = (prices("bids").into_iter().reduce(f64::max)?, prices("asks").into_iter().reduce(f64::min)?);
+    (bid < ask && ask - bid <= 0.03).then_some((bid + ask) / 2.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reads_the_quarter_hour_contract() {
+        let v = json!([{"markets": [{"outcomes": "[\"Up\", \"Down\"]", "clobTokenIds": "[\"11\", \"22\"]"}]}]);
+        assert_eq!(token(&v).as_deref(), Some("11"));
+        assert_eq!(token(&json!([])), None);
+        let book = |b: &str, a: &str| json!({"bids": [{"price": "0.01"}, {"price": b}], "asks": [{"price": "0.99"}, {"price": a}]});
+        assert!((between(&book("0.50", "0.52")).unwrap() - 0.51).abs() < 1e-9);
+        assert!(between(&book("0.40", "0.52")).is_none() && between(&json!({"bids": [], "asks": []})).is_none());
+    }
 
     #[test]
     fn keeps_open_yes_no_questions() {

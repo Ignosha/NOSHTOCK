@@ -447,6 +447,21 @@ pub async fn submit(d: &Desk<'_>, m: &kalshi::Market, o: Order<'_>, r: &mut Repo
     Ok(b)
 }
 
+/// A paper bet at a price already met in the market. One that was posted pays the
+/// smaller fee, if any. It never sends an order, whatever desk it is given.
+pub async fn on_paper(d: &Desk<'_>, m: &kalshi::Market, o: Order<'_>, posted: bool, r: &mut Report) -> Result<Bet, String> {
+    let d = d.paper();
+    let (price, contracts) = (o.price, o.contracts);
+    let mut b = submit(&d, m, o, r).await?;
+    if posted {
+        let (resting_pays, _) = kalshi::series_fee(d.db, &m.ticker).await?;
+        b.fee = if resting_pays { gate::maker_fee(price, contracts) } else { 0.0 };
+        save(d.db, &b)?;
+        r.changed = vec![b.clone()];
+    }
+    Ok(b)
+}
+
 fn line(b: &Bet) -> String {
     format!("{} {} {}× {} at {:.0}¢ · {} · {}", if b.live { "LIVE" } else { "PAPER" }, side(b.yes), b.contracts, b.ticker, b.price * 100.0, b.kind, b.state)
 }

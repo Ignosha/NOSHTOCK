@@ -21,6 +21,11 @@ pub fn arm(a: Armed) {
     *ARMED.write().unwrap_or_else(|e| e.into_inner()) = Some(a);
 }
 
+/// The contracts being watched now, for the paper-only ideas.
+pub fn armed() -> Vec<super::crypto_lag_sniper::Watched> {
+    ARMED.read().unwrap_or_else(|e| e.into_inner()).as_ref().map(|a| a.contracts.clone()).unwrap_or_default()
+}
+
 pub async fn run(db: PathBuf) {
     let mut tried: HashMap<String, i64> = HashMap::new();
     let (mut slowest, mut told) = (0u128, 0);

@@ -1,7 +1,7 @@
 import { Section, useAsync } from "./ui";
 import { engineStatus } from "../lib/events";
 
-const NOTES: [string, string][] = [["arb", "Arbitrage"], ["lag", "Crypto lag"], ["hot", "Reaction time"], ["tail", "Tail bets"], ["breakout", "Breakouts"], ["futures", "Futures"], ["maker", "Spreads"], ["farm", "Incentives"]];
+const NOTES: [string, string][] = [["arb", "Arbitrage"], ["lag", "Crypto lag"], ["poly", "Polymarket"], ["post", "Offers"], ["hot", "Reaction time"], ["tail", "Tail bets"], ["breakout", "Breakouts"], ["futures", "Futures"], ["maker", "Spreads"], ["farm", "Incentives"]];
 
 /** What the engine has found, newest first. Each row opens to its history. */
 export default function OpportunityRadar() {

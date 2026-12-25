@@ -11,6 +11,7 @@ pub mod liquidity_farmer;
 pub mod maker;
 pub mod regime;
 pub mod tail_sniper;
+pub mod trials;
 pub mod ws_state;
 
 use crate::events::{self, Desk, Report};
@@ -366,6 +367,7 @@ pub fn start(db: PathBuf) -> Result<(), String> {
     host::spawn(arb_scanner::run(db.clone()));
     host::spawn(tail_sniper::run(db.clone()));
     host::spawn(crypto_lag_sniper::run(db.clone()));
+    host::spawn(trials::run(db.clone()));
     host::spawn(hot_path::run(db.clone()));
     host::spawn(futures::run(db.clone()));
     host::spawn(crypto_breakout::run(db));
