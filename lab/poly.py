@@ -8,7 +8,7 @@ for r in rows: win.setdefault((r[0], int(round((r[2]+r[3])/900)*900)), []).appen
 print("windows", len(win))
 hist = {}; why = collections.Counter()
 async def main():
-    sem = asyncio.Semaphore(10)
+    sem = asyncio.Semaphore(5)
     async with aiohttp.ClientSession(headers={"User-Agent": "Mozilla/5.0"}) as x:
         async def get(u, p):
             for k in range(5):
@@ -16,6 +16,7 @@ async def main():
                     async with x.get(u, params=p, timeout=aiohttp.ClientTimeout(total=20)) as r:
                         if r.status == 200: return await r.json()
                         why[r.status] += 1
+                        if why[r.status] == 1: print(u, r.status, (await r.text())[:300], flush=True)
                         if r.status not in (429, 500, 502, 503): return None
                 except Exception as e: why[type(e).__name__] += 1
                 await asyncio.sleep(1.5*2**k)
@@ -25,8 +26,9 @@ async def main():
                 if not e: why["no event"] += 1; return
                 m = e[0]["markets"][0]; ids = json.loads(m["clobTokenIds"]); names = json.loads(m["outcomes"])
                 up = ids[names.index("Up")] if "Up" in names else ids[0]
-                h = await get("https://clob.polymarket.com/prices-history", {"market": up, "startTs": close-960, "endTs": close, "fidelity": 1})
-                if h and h.get("history"): hist[k] = [(a["t"], a["p"]) for a in h["history"]]
+                h = await get("https://data-api.polymarket.com/v2/prices-history", {"token_id": up, "start": close-960, "end": close, "bucket_seconds": 60})
+                if len(hist) == 0 and h: print(str(h)[:500], flush=True)
+                if h and h.get("data"): hist[k] = [(int(a["timestamp"]), float(a["price"])) for a in h["data"]]
                 else: why["no prices"] += 1
         ks = list(win)
         for i in range(0, len(ks), 400): await asyncio.gather(*[one(k) for k in ks[i:i+400]]); print(i, len(hist), dict(why), flush=True)
