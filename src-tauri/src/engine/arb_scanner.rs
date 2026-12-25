@@ -10,6 +10,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub const MAX_COST: f64 = 0.96;
+/// Real contradictions are worth a few cents. One that looks worth far more means
+/// the contracts were misread, as when "exactly 5" is filed as "less than 5".
+pub const MIN_COST: f64 = 0.80;
+
+const FULL_SET: &str = "Every outcome";
 
 #[derive(Clone, Debug)]
 pub struct Leg {
@@ -69,6 +74,13 @@ fn ladder_of(m: &Market) -> &str {
     m.ticker.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.')
 }
 
+/// Kalshi files some "exactly 5" contracts as "less". A true rung has one limit
+/// only, and its question does not name a single value.
+fn rung(m: &Market, up: bool) -> bool {
+    let title = m.title.to_lowercase();
+    (if up { m.floor.is_some() && m.cap.is_none() } else { m.cap.is_some() && m.floor.is_none() }) && !title.contains("exactly") && !title.contains("between")
+}
+
 /// The cheapest contradiction in one event, whether or not it is cheap enough.
 pub fn cheapest(g: &[Market]) -> Option<Found> {
     let event = g.first()?.event.clone();
@@ -82,11 +94,11 @@ pub fn cheapest(g: &[Market]) -> Option<Found> {
     };
     let leg = |m: &Market, yes| Leg { ticker: m.ticker.clone(), yes };
     if exhaustive(g) {
-        offer("Every outcome", g.iter().map(|m| leg(m, true)).collect());
+        offer(FULL_SET, g.iter().map(|m| leg(m, true)).collect());
     }
     for (kind, up) in [("greater", true), ("greater_or_equal", true), ("less", false), ("less_or_equal", false)] {
         let strike = |m: &Market| if up { m.floor } else { m.cap };
-        let all: Vec<&Market> = g.iter().filter(|m| m.kind == kind && strike(m).is_some()).collect();
+        let all: Vec<&Market> = g.iter().filter(|m| m.kind == kind && rung(m, up)).collect();
         let mut stems: Vec<&str> = all.iter().map(|m| ladder_of(m)).collect();
         stems.sort_unstable();
         stems.dedup();
@@ -113,6 +125,14 @@ pub fn cheapest(g: &[Market]) -> Option<Found> {
 }
 
 async fn fire(d: &Desk<'_>, f: &Found, ms: &[Market], r: &mut Report) -> Result<String, String> {
+    if f.cost < MIN_COST {
+        return Ok("too good to be true, so the contracts were probably misread".into());
+    }
+    // Kalshi's own word on whether only one of these can win. In a set exactly one
+    // must; in a ladder several can. Anything else is not the pair it looks like.
+    if kalshi::one_winner(d.db, &f.event).await? != (f.what == FULL_SET) {
+        return Ok("Kalshi's rules for this event do not fit the pair".into());
+    }
     let bets = events::all(d.db)?;
     let (cash, total) = events::funds(d, &bets).await?;
     let cap = gate::max_trade(total).ok_or("the account is too small")?;
@@ -288,6 +308,10 @@ mod tests {
         // Two teams' margins share an event, but one says nothing about the other.
         let teams = vec![m("K-PHI3", "greater", Some(3.5), None, 0.20, 0.22), m("K-DAL7", "greater", Some(7.5), None, 0.55, 0.57)];
         assert!(cheapest(&teams).is_none());
+        // "Exactly 5" and "exactly 9" launches, filed as "less": bought by mistake on Dec 25, 2026.
+        let exact = |n: f64, bid, ask| Market { title: format!("Will exactly {n} launches reach space?"), ..m(&format!("K-{n}.0"), "less", Some(n), Some(n), bid, ask) };
+        assert!(cheapest(&[exact(5.0, 0.99, 0.995), exact(9.0, 0.005, 0.01)]).is_none());
+        assert!(cheapest(&[Market { floor: None, ..exact(5.0, 0.99, 0.995) }, Market { floor: None, ..exact(9.0, 0.005, 0.01) }]).is_none());
         let mut empty = g.clone();
         empty[1].bid_size = 0.0;
         assert!(cheapest(&empty).is_none());

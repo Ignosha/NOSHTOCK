@@ -95,6 +95,14 @@ pub async fn page(db_path: &Path, query: &str) -> Result<(Vec<Market>, String), 
 }
 
 /// Whether resting orders pay a fee in this series, and its fee multiplier.
+/// Whether Kalshi says that only one contract in this event can win.
+pub async fn one_winner(db_path: &Path, event: &str) -> Result<bool, String> {
+    if !valid(event) {
+        return Err("Invalid event".into());
+    }
+    get(db_path, &format!("{HOST}{ROOT}/events/{event}"), 3_600).await?["event"]["mutually_exclusive"].as_bool().ok_or("Kalshi did not say whether one contract wins".into())
+}
+
 pub async fn series_fee(db_path: &Path, ticker: &str) -> Result<(bool, f64), String> {
     let series = ticker.split('-').next().filter(|s| valid(s)).ok_or("Invalid series")?;
     let v = get(db_path, &format!("{HOST}{ROOT}/series/{series}"), 86_400).await?;
