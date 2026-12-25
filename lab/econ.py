@@ -1,5 +1,5 @@
 # Inflation reports: Cleveland Fed's free estimate the day before against Kalshi's prices the day before.
-import asyncio, aiohttp, json, math, re, collections
+import sys, asyncio, aiohttp, json, math, re, collections
 from datetime import datetime, timedelta
 from common import *
 CF = "https://www.clevelandfed.org/-/media/files/webcharts/inflationnowcasting/nowcast_"
@@ -44,19 +44,11 @@ async def main():
                 if 0 <= b < a <= 1: best = (b, a)
             return best
         allrows = []
-        for s in list(SER)+GEN:
+        for s in sys.argv[1:]:
             ms = [(h, m) for h, m in await markets(s) if m.get("result") in ("yes", "no")]
             qs = await asyncio.gather(*[before(s, h, m, 14) for h, m in ms])
             rows = [(s, m, q) for (h, m), q in zip(ms, qs) if q and q[1] < 1 and q[0] > 0]
             print(s, "markets", len(ms), "events", len({m["event_ticker"] for _, m in ms}), "priced", len(rows), "e.g.", [(m["ticker"], m.get("strike_type"), m.get("floor_strike"), m.get("cap_strike"), m.get("expiration_value"), m["close_time"]) for _, m in ms[:2]], flush=True)
             allrows += rows
         import pickle; pickle.dump((now, allrows), open("/tmp/econ.pkl", "wb"))
-        for name, pick in (("all news, 14 hours before", lambda s: True), ("inflation only", lambda s: s in SER)):
-            for lo, hi in ((.03, .1), (.1, .3), (.3, .5), (.5, .7), (.7, .85), (.85, .93), (.93, .98)):
-                g = {}; n = 0
-                for s, m, (b, a) in allrows:
-                    if not pick(s): continue
-                    for c, won in ((a, m["result"] == "yes"), (1-b, m["result"] == "no")):
-                        if lo <= c < hi: g.setdefault(m["event_ticker"], []).append(won/(c+fee(c, 10))-1); n += 1
-                r = [sum(v)/len(v) for v in g.values()]; z = stats(r); print(f"  {name}: buy at {int(lo*100)}-{int(hi*100)}: {n} bets, {z[0]} reports, {100*z[1]:+.1f}% t {z[2]:+.1f}")
 asyncio.run(main())
