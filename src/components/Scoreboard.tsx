@@ -36,7 +36,7 @@ export default function Scoreboard() {
       ))}
       {desk.map((d) => (
         <Row key={d.kind} name={d.name} tag={STAGE.paper}
-          why={d.closed ? `${fmt.pct(d.average)} a trade, ${fmt.pct(d.overSpy)} ${d.kind === "breakout" ? "against holding cash" : "against holding SPY"}` : "Must win clearly over 30 trades"}
+          why={d.closed ? `${fmt.pct(d.average)} a trade, ${fmt.pct(d.overSpy)} ${d.kind === "breakout" || d.kind === "runner" ? "against holding cash" : "against holding SPY"}` : "Must win clearly over 30 trades"}
           real="off" paper={d.open + d.closed ? `${fmt.usd(d.pnl)} · ${d.won}/${d.closed} won, ${d.open} open` : "none yet"} />
       ))}
     </Section>

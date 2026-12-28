@@ -241,6 +241,23 @@ pub async fn cancel_resting(path: &Path, keys: Option<kalshi::Keys>) -> Result<(
     Ok((done + papers, live.len() - done))
 }
 
+/// Coins move together, so bets on many of them in one quarter hour are one big bet.
+pub const COINS_PER_QUARTER: usize = 2;
+
+/// The quarter hour and coin of a 15-minute contract: `KXBTC15M-26DEC281045-45` → (`26DEC281045`, `BTC`).
+fn quarter(ticker: &str) -> Option<(&str, &str)> {
+    let mut parts = ticker.split('-');
+    let coin = parts.next()?.strip_prefix("KX")?.strip_suffix("15M")?;
+    Some((parts.next()?, coin))
+}
+
+/// Would this paper bet add one coin too many to its quarter hour? Another bet on a coin already in is fine.
+fn crowded(bets: &[Bet], ticker: &str) -> bool {
+    let Some((when, coin)) = quarter(ticker) else { return false };
+    let coins: std::collections::HashSet<&str> = bets.iter().filter(|b| !b.live && (active(b) || b.state == "resolved")).filter_map(|b| quarter(&b.ticker)).filter(|(w, _)| *w == when).map(|(_, c)| c).collect();
+    !coins.contains(coin) && coins.len() >= COINS_PER_QUARTER
+}
+
 /// Reasons not to add a bet that do not depend on its price.
 pub fn refuse(bets: &[Bet], m: &kalshi::Market, kind: &str, live: bool, held: &[String], total: f64, at: i64) -> Option<String> {
     if m.status != "active" && m.status != "open" {
@@ -253,6 +270,9 @@ pub fn refuse(bets: &[Bet], m: &kalshi::Market, kind: &str, live: bool, held: &[
     }
     if let Some(why) = gate::doubled(&m.ticker, held) {
         return Some(why);
+    }
+    if !live && crowded(bets, &m.ticker) {
+        return Some(format!("already on {COINS_PER_QUARTER} coins this quarter hour"));
     }
     let most = match kind {
         "forecast" => MAX_OPEN,
@@ -658,5 +678,20 @@ mod tests {
         let mut lost_reply = bet(true);
         (lost_reply.live, lost_reply.state) = (true, "unknown".into());
         assert!(refuse(&[lost_reply], &m, "forecast", true, &[], 10.0, 1000).is_some());
+    }
+
+    #[test]
+    fn paper_bets_on_two_coins_a_quarter_hour() {
+        let on = |t: &str, state: &str| { let mut b = bet(true); (b.ticker, b.event, b.state, b.kind, b.live) = (t.into(), t.into(), state.into(), "post".into(), false); b };
+        let at = |t: &str| { let mut m = market("active", "", 0.4, 0.5); (m.ticker, m.event) = (t.into(), t.into()); m };
+        let two = vec![on("KXBTC15M-26DEC281045-45", "filled"), on("KXETH15M-26DEC281045-45", "filled")];
+        let no = |b: &[Bet], t: &str, live| refuse(b, &at(t), "poly", live, &[], 100.0, 1000).is_some_and(|w| w.contains("2 coins"));
+        assert!(no(&two, "KXSOL15M-26DEC281045-45", false));
+        assert!(!no(&two, "KXBTC15M-26DEC281045-45", false)); // a coin already in
+        assert!(!no(&two, "KXSOL15M-26DEC281100-00", false)); // the next quarter
+        assert!(!no(&two[..1], "KXSOL15M-26DEC281045-45", false));
+        assert!(!no(&two, "KXBTCD-26DEC2811-T100", false)); // not a quarter-hour contract
+        assert!(!no(&two, "KXSOL15M-26DEC281045-45", true)); // paper only
+        assert!(!no(&[on("KXBTC15M-26DEC281045-45", "cancelled"), two[1].clone()], "KXSOL15M-26DEC281045-45", false));
     }
 }
