@@ -231,6 +231,15 @@ pub fn read_balance(v: &Value) -> Option<(f64, f64)> {
     Some(((equity - num(&b["initial_margin"]).unwrap_or(0.0) - num(&b["resting_orders_margin"]).unwrap_or(0.0)).max(0.0), equity))
 }
 
+/// Kalshi said this account may not trade futures. Until the app restarts, futures run on paper.
+static NOT_APPROVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub const APPROVAL: &str = "Kalshi has not approved this account for futures, so they run on paper. To use real money, apply for perpetual futures on Kalshi, then restart NOSHTOCK";
+
+/// Kalshi's refusal of an account without margin trading, and nothing else.
+pub fn unapproved(e: &str) -> bool {
+    e.starts_with("Kalshi HTTP 403") && e.contains("not enabled for margin")
+}
+
 async fn funds(live: bool, xs: &[Position]) -> Result<(f64, f64), String> {
     if !live {
         let cash = paper_cash(xs);
@@ -238,7 +247,14 @@ async fn funds(live: bool, xs: &[Position]) -> Result<(f64, f64), String> {
         return Ok((cash - tied, cash));
     }
     let keys = engine().keys().ok_or("Add your Kalshi key in Settings first.")?;
-    read_balance(&kalshi::margin(&keys, "GET", "/margin/balance", None).await?).ok_or_else(|| "Futures balance not readable. Apply for perpetual futures on Kalshi first.".into())
+    let balance = match kalshi::margin(&keys, "GET", "/margin/balance", None).await {
+        Err(e) if unapproved(&e) => {
+            NOT_APPROVED.store(true, std::sync::atomic::Ordering::Relaxed);
+            return Err(APPROVAL.into());
+        }
+        x => x?,
+    };
+    read_balance(&balance).ok_or_else(|| "Futures balance not readable. Apply for perpetual futures on Kalshi first.".into())
 }
 
 /// Reasons not to open anything new.
@@ -447,7 +463,15 @@ pub async fn run(path: PathBuf) {
             engine().note("futures", "the Bitcoin future is not listed right now");
             continue;
         };
-        let result = open(&path, m, &i, live, None).await.unwrap_or_else(|e| e);
+        let blocked = || NOT_APPROVED.load(std::sync::atomic::Ordering::Relaxed);
+        let mut result = open(&path, m, &i, live && !blocked(), None).await.unwrap_or_else(|e| e);
+        if live && blocked() {
+            if result == APPROVAL {
+                say(APPROVAL); // once: from now on the same idea is taken on paper
+                result = open(&path, m, &i, false, None).await.unwrap_or_else(|e| e);
+            }
+            result = format!("{result}. {APPROVAL}");
+        }
         engine().note("futures", format!("{place}. {result}"));
         engine().opp("Futures", format!("{} {}", if i.long { "LONG" } else { "SHORT" }, m.ticker), place, result);
     }
@@ -539,5 +563,13 @@ mod tests {
         migrate(&c).unwrap();
         assert!(all(&c).unwrap().is_empty());
         assert!((paper_cash(&[Position { pnl: Some(-1.0), ..held(true) }]) - 9.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn knows_an_account_without_futures_from_other_errors() {
+        assert!(unapproved(r#"Kalshi HTTP 403: {"error":{"code":"invalid_parameters","message":"invalid parameters","details":"user is not enabled for margin trading"}}"#));
+        assert!(!unapproved("Kalshi HTTP 403: bad signature"));
+        assert!(!unapproved("Kalshi HTTP 500: user is not enabled for margin trading"));
+        assert!(!unapproved("Kalshi unreachable: timeout"));
     }
 }
