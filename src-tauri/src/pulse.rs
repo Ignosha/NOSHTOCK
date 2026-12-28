@@ -14,25 +14,31 @@ use tauri::{AppHandle, Manager};
 
 /// Seconds since this program started, or 0 before the page's first sign of life.
 static LAST: AtomicI64 = AtomicI64::new(0);
-const EVERY: u64 = 20;
-const SILENT: i64 = 180;
-/// A page that will not come back restarts the whole app, at most once an hour.
-const RESTART_AFTER: i64 = 3_600;
+/// Seconds between looks, seconds of silence before acting, and how long the app
+/// must have run before it may restart itself, so it restarts at most once an hour.
+struct Times {
+    every: u64,
+    silent: i64,
+    restart_after: i64,
+}
+const TIMES: Times = Times { every: 20, silent: 180, restart_after: 3_600 };
+/// The build machine freezes a real window and cannot wait an hour.
+const REHEARSAL: Times = Times { every: 2, silent: 30, restart_after: 60 };
 
 #[derive(Debug, PartialEq)]
-pub enum Do {
+enum Do {
     Nothing,
     Reload,
     Restart,
 }
 
 /// `reloads` counts tries since the page last answered.
-pub fn decide(last: i64, at: i64, reloads: u32) -> Do {
-    if last == 0 || at - last < SILENT * (i64::from(reloads) + 1) {
+fn decide(t: &Times, last: i64, at: i64, reloads: u32) -> Do {
+    if last == 0 || at - last < t.silent * (i64::from(reloads) + 1) {
         Do::Nothing
     } else if reloads < 2 {
         Do::Reload
-    } else if at >= RESTART_AFTER {
+    } else if at >= t.restart_after {
         Do::Restart
     } else {
         Do::Nothing
@@ -101,22 +107,23 @@ pub fn watch(app: AppHandle) {
     // Without this macOS slows down a trading app whose window is covered. It is this app's own setting.
     #[cfg(target_os = "macos")]
     let _ = Command::new("/usr/bin/defaults").args(["write", "app.noshtock.desk", "NSAppSleepDisabled", "-bool", "YES"]).status();
+    let t = if std::env::var_os("NOSHTOCK_REHEARSE_FREEZE").is_some() { REHEARSAL } else { TIMES };
     std::thread::spawn(move || {
         let (mut reloads, mut seen, mut before) = (0u32, 0, clock());
         loop {
-            std::thread::sleep(Duration::from_secs(EVERY));
+            std::thread::sleep(Duration::from_secs(t.every));
             let at = clock();
             let last = LAST.load(Ordering::SeqCst);
             if last != seen {
                 (seen, reloads) = (last, 0);
             }
             // This program was asleep too, so the page gets a full turn to answer.
-            if at - before > EVERY as i64 * 3 && last > 0 {
+            if at - before > t.every as i64 * 3 + 20 && last > 0 {
                 page_alive();
                 seen = LAST.load(Ordering::SeqCst);
             }
             before = at;
-            match decide(seen, at, reloads) {
+            match decide(&t, seen, at, reloads) {
                 Do::Nothing => {}
                 Do::Reload => {
                     reloads += 1;
@@ -143,13 +150,13 @@ mod tests {
 
     #[test]
     fn waits_reloads_twice_then_restarts_at_most_hourly() {
-        assert_eq!(decide(0, 9_999, 0), Do::Nothing); // the page never loaded; the updater handles that
-        assert_eq!(decide(100, 279, 0), Do::Nothing);
-        assert_eq!(decide(100, 280, 0), Do::Reload);
-        assert_eq!(decide(100, 300, 1), Do::Nothing);
-        assert_eq!(decide(100, 460, 1), Do::Reload);
-        assert_eq!(decide(100, 700, 2), Do::Nothing); // young app: no restart loops
-        assert_eq!(decide(4_000, 4_600, 2), Do::Restart);
+        assert_eq!(decide(&TIMES, 0, 9_999, 0), Do::Nothing); // the page never loaded; the updater handles that
+        assert_eq!(decide(&TIMES, 100, 279, 0), Do::Nothing);
+        assert_eq!(decide(&TIMES, 100, 280, 0), Do::Reload);
+        assert_eq!(decide(&TIMES, 100, 300, 1), Do::Nothing);
+        assert_eq!(decide(&TIMES, 100, 460, 1), Do::Reload);
+        assert_eq!(decide(&TIMES, 100, 700, 2), Do::Nothing); // young app: no restart loops
+        assert_eq!(decide(&TIMES, 4_000, 4_600, 2), Do::Restart);
     }
 
     #[test]

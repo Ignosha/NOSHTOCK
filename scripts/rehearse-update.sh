@@ -57,3 +57,34 @@ for _ in $(seq 60); do pgrep -f "$bundle" >/dev/null && break; sleep 1; done
 pgrep -f "$bundle" >/dev/null
 echo "The old version came back and opened"
 quit_app
+
+echo "A frozen window: the app ends itself and opens again"
+rm -f "$link"
+NOSHTOCK_REHEARSE_FREEZE=1 "$exe" >/dev/null 2>&1 &
+first=$!
+for _ in $(seq 30); do [[ -e "$link" ]] && break; sleep 1; done
+chat '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"noshtock_status","arguments":{}}}' | grep -q autopilotOn
+pkill -STOP -f WebKit.WebContent
+echo "The window is frozen"
+for _ in $(seq 150); do kill -0 "$first" 2>/dev/null || break; sleep 1; done
+if kill -0 "$first" 2>/dev/null; then echo "the frozen app never ended"; exit 1; fi
+for _ in $(seq 40); do pgrep -f "$bundle/Contents/MacOS" >/dev/null && break; sleep 1; done
+pgrep -f "$bundle/Contents/MacOS"
+sleep 15
+chat '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"noshtock_status","arguments":{}}}' | grep -q autopilotOn
+echo "It came back and answers"
+quit_app
+pkill -KILL -f WebKit.WebContent || true
+
+echo "A locked keychain: the check fails in time instead of waiting for a person"
+"$exe" --try-sign-ins
+keychain="$root/rehearsal.keychain"
+before=$(security default-keychain | tr -d ' "')
+security create-keychain -p rehearsal "$keychain"
+security default-keychain -s "$keychain"
+security lock-keychain "$keychain"
+if perl -e 'alarm 20; exec @ARGV' "$exe" --try-sign-ins; then locked=missed; else locked=noticed; fi
+security default-keychain -s "$before"
+security delete-keychain "$keychain"
+[[ $locked == noticed ]]
+echo "Noticed"
