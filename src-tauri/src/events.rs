@@ -646,7 +646,9 @@ mod tests {
         let m = market("active", "", 0.4, 0.5);
         assert_eq!(refuse(&[], &m, "forecast", false, &[], 10.0, 1000), None);
         assert!(refuse(&[], &market("closed", "", 0.4, 0.5), "forecast", false, &[], 10.0, 1000).is_some());
-        assert!(refuse(&[], &m, "forecast", false, &["BTC-USD".into()], 10.0, 1000).is_some());
+        assert!(refuse(&[], &m, "forecast", false, &["BTC-USD".into()], 10.0, 1000).is_none()); // allowed by the owner
+        let eth = kalshi::Market { ticker: m.ticker.replace("BTC", "ETH"), ..m.clone() };
+        assert!(refuse(&[], &eth, "forecast", false, &["ETH-USD".into()], 10.0, 1000).is_some());
         let mut same = bet(true);
         same.event = m.event.clone();
         assert!(refuse(&[same], &m, "forecast", false, &[], 10.0, 1000).is_some());
