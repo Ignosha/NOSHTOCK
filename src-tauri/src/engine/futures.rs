@@ -194,6 +194,10 @@ fn place(t: &Trend, early: bool) -> String {
 }
 
 
+pub fn not_approved(error: &str) -> bool {
+    error.starts_with("Kalshi HTTP 4") && error.to_lowercase().contains("not enabled for margin")
+}
+
 /// Contracts to trade: 2% of the account lost at the stop, never more than the cash behind it.
 pub fn size(p: &Perp, equity: f64, cash: f64, stop: f64, asked: Option<f64>) -> f64 {
     let price = p.ask;
@@ -409,11 +413,13 @@ pub async fn run(path: PathBuf) {
                 }
             }
         }
-        if !open_now.is_empty() {
+        let mode = engine().futures_mode();
+        // A paper position never keeps real money waiting.
+        if open_now.iter().any(|p| p.live || mode != Some(true)) {
             engine().note("futures", format!("{} open", open_now.len()));
             continue;
         }
-        let Some(live) = engine().futures_mode() else {
+        let Some(live) = mode else {
             engine().note("futures", format!("{} markets listed; automatic trading is off", ms.len()));
             continue;
         };
@@ -438,16 +444,21 @@ pub async fn run(path: PathBuf) {
             engine().note("futures", format!("{place}: no clear direction yet, waiting"));
             continue;
         };
-        // The same coin is not bet on twice.
-        if engine().holds("BTC") {
-            engine().note("futures", format!("{place}; already holding Bitcoin itself"));
+        // The owner allows a long next to Bitcoin he already holds. A short would only cancel it out.
+        if !i.long && engine().holds("BTC") {
+            engine().note("futures", format!("{place}; no short while Bitcoin is held"));
             continue;
         }
         let Some(m) = ms.iter().find(|m| coin_of(&m.ticker) == Some("BTC")) else {
             engine().note("futures", "the Bitcoin future is not listed right now");
             continue;
         };
-        let result = open(&path, m, &i, live, None).await.unwrap_or_else(|e| e);
+        let mut result = open(&path, m, &i, live, None).await.unwrap_or_else(|e| e);
+        // Until Kalshi approves the account, the same trade runs on paper.
+        if live && not_approved(&result) {
+            let paper = if open_now.is_empty() { open(&path, m, &i, false, None).await.unwrap_or_else(|e| e) } else { "On paper meanwhile".into() };
+            result = format!("Kalshi has not approved futures for this account yet. {paper}");
+        }
         engine().note("futures", format!("{place}. {result}"));
         engine().opp("Futures", format!("{} {}", if i.long { "LONG" } else { "SHORT" }, m.ticker), place, result);
     }
@@ -462,6 +473,12 @@ mod tests {
     }
     fn held(long: bool) -> Position {
         Position { id: "a".into(), ticker: "KXBTCPERP".into(), live: false, long, contracts: 1.0, entry: 4.77, stop: if long { 4.70 } else { 4.84 }, target: if long { 4.90 } else { 4.64 }, fees: 0.0, why: String::new(), opened: 100, state: "open".into(), exit: None, pnl: None, closed: None, note: String::new() }
+    }
+
+    #[test]
+    fn paper_steps_in_only_when_kalshi_has_not_approved_the_account() {
+        assert!(not_approved(r#"Kalshi HTTP 403: {"error":{"message":"User is not enabled for margin trading"}}"#));
+        assert!(!not_approved("Kalshi HTTP 500: not enabled for margin") && !not_approved("Kalshi HTTP 400: insufficient balance") && !not_approved("LIVE futures LONG"));
     }
 
     #[test]
