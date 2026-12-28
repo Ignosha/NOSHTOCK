@@ -2,10 +2,12 @@ name: Kalshi lab
 on: { push: { branches: ["claude/kalshi-lab"] } }
 permissions: { contents: read, actions: read }
 jobs:
-  report:
-    runs-on: ubuntu-24.04
+  update:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy: { fail-fast: false, matrix: { include: [{ os: macos-26-intel, mode: plain }, { os: macos-26-intel, mode: lock-later }, { os: macos-15-intel, mode: plain }, { os: macos-26-intel, mode: locked }] } }
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: { path: /tmp/e, pattern: "e-*", run-id: 51822459141, github-token: "${{ github.token }}" }
-      - run: python3 -m venv v && v/bin/pip install -q aiohttp && v/bin/python -u lab/econ2.py
+      - run: |
+          curl -fsSL -o c.zip https://github.com/Ignosha/NOSHTOCK/releases/download/v0.1.63/NOSHTOCK-Connect.mcpb && unzip -oq c.zip -d c && cp "$(find c -name 'server.cjs' | head -1)" server.cjs
+          bash kit/repro.sh ${{ matrix.mode }} 0.1.62
