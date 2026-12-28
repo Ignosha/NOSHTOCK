@@ -90,9 +90,10 @@ pub fn coin_of(ticker: &str) -> Option<&'static str> {
     ["BTC", "ETH", "SOL", "XRP", "DOGE"].into_iter().find(|c| series.starts_with(c))
 }
 
-/// Holding the coin and betting on its price is one risk taken twice.
+/// Holding the coin and betting on its price is one risk taken twice. The owner
+/// allows it for Bitcoin (Dec 28, 2026).
 pub fn doubled(ticker: &str, held: &[String]) -> Option<String> {
-    let coin = coin_of(ticker)?;
+    let coin = coin_of(ticker).filter(|c| *c != "BTC")?;
     held.iter().find(|h| h.to_ascii_uppercase().trim_end_matches("-USD") == coin).map(|h| format!("already holding {h}"))
 }
 
@@ -257,9 +258,10 @@ mod tests {
 
     #[test]
     fn blocks_the_same_coin_twice() {
-        let held = vec!["BTC-USD".to_string()];
-        assert!(doubled("KXBTCD-26DEC31-T100000", &held).is_some());
-        assert!(doubled("KXETHD-26DEC31-T5000", &held).is_none());
+        let held = vec!["BTC-USD".to_string(), "ETH-USD".to_string()];
+        assert!(doubled("KXETHD-26DEC31-T5000", &held).is_some());
+        assert!(doubled("KXSOLD-26DEC31-T500", &held).is_none());
+        assert!(doubled("KXBTCD-26DEC31-T100000", &held).is_none()); // allowed by the owner
         assert!(doubled("KXHIGHMIA-26DEC23-T80", &held).is_none());
     }
 
