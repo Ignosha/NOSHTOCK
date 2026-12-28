@@ -1,4 +1,5 @@
 /** Desk settings and small persistent state (non-secret; secrets live in the OS keychain). */
+import { DEFAULT_HELD, type HeldLimits } from "./agent/heldOrders";
 import { DEFAULT_POLICY, type Policy } from "./gate/policy";
 
 export type Autonomy = "observe" | "propose" | "autopilot";
@@ -36,6 +37,8 @@ export interface Settings {
   chatLink: boolean;
   /** Where phone messages go; empty while the phone link is off. */
   phoneTopic: string;
+  /** What Autopilot does with its own buys that the gate put on HOLD. */
+  held: HeldLimits;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -62,6 +65,7 @@ export const DEFAULT_SETTINGS: Settings = {
   autoUpdate: true,
   chatLink: true,
   phoneTopic: "",
+  held: DEFAULT_HELD,
 };
 
 const K = {
@@ -97,7 +101,7 @@ function read<T>(key: string, fallback: T): T {
  */
 export function settingsAfterLogin(s: Settings, eligible: string[] | null): Settings {
   if (s.rhAccount && eligible?.includes(s.rhAccount)) return s;
-  const paper: Settings = { ...s, venue: "paper", autonomy: "observe" };
+  const paper: Settings = { ...s, venue: "paper", autonomy: "observe", held: { ...DEFAULT_HELD, ...s.held, mode: "off" } };
   return eligible ? { ...paper, rhAccount: "", rhRhsAccount: "" } : paper;
 }
 
