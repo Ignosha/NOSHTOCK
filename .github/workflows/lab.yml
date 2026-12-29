@@ -4,4 +4,4 @@ permissions: { contents: read }
 jobs:
   look:
     runs-on: ubuntu-24.04
-    steps: [{ uses: actions/checkout@v4 }, { run: python3 -u lab/pmus.py }]
+    steps: [{ uses: actions/checkout@v4 }, { run: python3 -u lab/pmus2.py }]
