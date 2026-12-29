@@ -395,7 +395,8 @@ pub async fn run(path: PathBuf) {
         };
         listed_at = now();
         engine().set_perps(ms.clone());
-        let gap = if open_now.iter().any(follows_trend) && now() - trend_at >= 300 {
+        // Which average counts is a setting, so right after a start there is nothing to judge by yet.
+        let gap = if engine().knows_settings() && open_now.iter().any(follows_trend) && now() - trend_at >= 300 {
             trend_at = now();
             read_trend(&path).await.ok()
         } else {

@@ -118,6 +118,10 @@ impl Engine {
     pub fn rewards(&self) -> bool {
         read(&self.cfg).rewards
     }
+    /// The app has sent its settings since this start. Until then every switch reads as off.
+    pub fn knows_settings(&self) -> bool {
+        read(&self.cfg).until > 0
+    }
     pub fn running(&self) -> bool {
         let c = read(&self.cfg);
         c.active && c.until > now()
