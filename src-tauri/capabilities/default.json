@@ -18,6 +18,7 @@
         { "url": "http://127.0.0.1:11434/api/generate" },
         { "url": "http://127.0.0.1:11434/api/tags" },
         { "url": "https://api.x.com/2/users/*" },
+        { "url": "https://www.metaculus.com/api/*" },
         { "url": "https://query1.finance.yahoo.com/*" },
         { "url": "https://api.exchange.coinbase.com/*" },
         { "url": "https://query2.finance.yahoo.com/*" },

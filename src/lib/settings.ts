@@ -36,6 +36,10 @@ export interface Settings {
   chatLink: boolean;
   /** Where phone messages go; empty while the phone link is off. */
   phoneTopic: string;
+  /** Forecast the open questions in Metaculus's bot contests with Claude. */
+  forecasts: boolean;
+  /** Send those forecasts with the person's own bot token. Off: practice only. */
+  forecastPost: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -62,6 +66,8 @@ export const DEFAULT_SETTINGS: Settings = {
   autoUpdate: true,
   chatLink: true,
   phoneTopic: "",
+  forecasts: true,
+  forecastPost: false,
 };
 
 const K = {
