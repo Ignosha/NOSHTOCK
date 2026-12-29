@@ -1,4 +1,5 @@
 /** Answers Claude chats. The extension on this computer relays each request to this page. */
+import { forecastNote, forecastRecord, forecasts } from "../agent/forecaster";
 import { autopilot } from "../agent/autopilot";
 import { readAccount } from "../desk";
 import { engineStatus, eventsState } from "../events";
@@ -76,6 +77,7 @@ const run: Record<string, (a: any) => Promise<unknown>> = {
     return {
       settings: { contracts: p.events, contractsRealMoney: p.eventsLive, unprovenStrategiesBetReal: p.unprovenLive, futures: p.futures, futuresRealMoney: p.futuresLive },
       contracts: "bets" in bets ? { openReal: bets.bets.filter((b) => b.live && b.won == null && b.state !== "cancelled"), newestReal: bets.bets.filter((b) => b.live).slice(0, 25), newestPaper: bets.bets.filter((b) => !b.live).slice(0, 15), realResult: bets.live_pnl, strategies: bets.grades, robinhoodStrategiesOnPaper: paperRecords() } : bets,
+      forecastingContests: { now: forecastNote(), ...forecastRecord(), newest: forecasts().slice(-5).map((f) => ({ at: at(f.at), question: f.title, forecast: f.middle, posted: f.posted, answer: f.resolution, points: f.points })) },
       recentChances: "opportunities" in e ? e.opportunities.slice(0, 20) : null,
       futures: "futures" in e ? { positions: e.futures, stopped: e.halted, notes: e.notes } : e,
     };

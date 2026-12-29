@@ -5,6 +5,7 @@ import DeskTelemetry from "../components/DeskTelemetry";
 import SecondOpinion from "../components/SecondOpinion";
 import OpportunityRadar from "../components/OpportunityRadar";
 import Scoreboard from "../components/Scoreboard";
+import Forecasts from "../components/Forecasts";
 
 const pct = (x: number | null | undefined) => (x == null ? "—" : `${(x * 100).toFixed(0)}%`);
 
@@ -25,6 +26,7 @@ export default function Predictions() {
       {st.error && <Unfilled why={String(st.error)} />}
       <OpportunityRadar />
       <Scoreboard />
+      <Forecasts />
       <DeskTelemetry />
       <div className="grid cols-2">
         <Section title="Calibration" aside={<span className="faint">{s?.resolved ?? 0} resolved</span>}>

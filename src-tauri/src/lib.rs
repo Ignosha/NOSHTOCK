@@ -36,6 +36,7 @@ pub mod ownership;
 pub mod pulse;
 pub mod record;
 pub mod update;
+pub mod vault;
 
 use ledger::*;
 
@@ -43,34 +44,6 @@ const KEYRING_SERVICE: &str = "app.noshtock.desk";
 /// Fixed so the redirect URI registered with Robinhood's authorization
 /// server stays valid between launches.
 pub const OAUTH_PORT: u16 = 47913;
-
-// ───────────────────────────── secrets ─────────────────────────────
-
-fn entry(name: &str) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYRING_SERVICE, name).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-fn secret_set(name: String, value: String) -> Result<(), String> {
-    entry(&name)?.set_password(&value).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-fn secret_get(name: String) -> Result<Option<String>, String> {
-    match entry(&name)?.get_password() {
-        Ok(v) => Ok(Some(v)),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(e) => Err(e.to_string()),
-    }
-}
-
-#[tauri::command]
-fn secret_delete(name: String) -> Result<(), String> {
-    match entry(&name)?.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(e) => Err(e.to_string()),
-    }
-}
 
 // ───────────────────────────── ledger ─────────────────────────────
 
@@ -455,7 +428,7 @@ fn db_path(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 fn kalshi_keys() -> Result<Option<feeds::kalshi::Keys>, String> {
-    let read = |name: &str| secret_get(name.to_string()).map(|v| v.filter(|x| !x.trim().is_empty()));
+    let read = |name: &str| vault::read(name).map(|v| v.filter(|x| !x.trim().is_empty()));
     Ok(read("kalshi.key_id")?.zip(read("kalshi.private_key")?).map(|(id, pem)| feeds::kalshi::Keys { id, pem }))
 }
 
@@ -661,9 +634,9 @@ pub fn run() {
             kalshi_check,
             opencode_models,
             opencode_run,
-            secret_set,
-            secret_get,
-            secret_delete,
+            vault::secret_set,
+            vault::secret_get,
+            vault::secret_delete,
             ledger_append,
             ledger_read,
             ledger_verify,

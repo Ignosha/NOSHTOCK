@@ -12,7 +12,7 @@
 //! version would have to ask for the computer's password. The old version
 //! hands the sign-ins over through a pipe instead. They never touch the disk.
 
-use crate::{engine, events, host::reqwest, secret_delete, secret_get, secret_set};
+use crate::{engine, events, host::reqwest, pulse, vault};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -100,6 +100,11 @@ fn bundle_of(exe: &Path) -> Result<PathBuf, String> {
         return Err("Drag NOSHTOCK into your Applications folder and open it from there. Then it can update itself.".into());
     }
     Ok(bundle.to_path_buf())
+}
+
+/// The installed app this program runs from, if it is one.
+pub fn this_bundle() -> Option<PathBuf> {
+    bundle_of(&std::env::current_exe().ok()?).ok()
 }
 
 fn program(bundle: &Path) -> Result<PathBuf, String> {
@@ -246,12 +251,18 @@ pub async fn update_install(app: AppHandle) -> Result<(), String> {
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let bundle = bundle_of(&exe)?;
+    // With the sign-ins locked, macOS would hold the new version at a password box.
+    let newer = program(&work.join("staged").join(APP))?;
+    tauri::async_runtime::spawn_blocking(move || run(&newer.to_string_lossy(), &["--try-sign-ins".as_ref()], Duration::from_secs(20)))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|_| "Your Mac's keychain is locked, so the new version could not save your sign-ins. This version keeps running.")?;
     // Orders already on their way finish first, and nothing new starts after this.
     let _events = tokio::time::timeout(Duration::from_secs(60), events::LOCK.lock()).await.map_err(|_| "An order is still being handled.")?;
     let _futures = tokio::time::timeout(Duration::from_secs(60), engine::futures::LOCK.lock()).await.map_err(|_| "An order is still being handled.")?;
     let mut saved = BTreeMap::new();
     for name in SECRETS {
-        if let Some(v) = secret_get(name.into())? {
+        if let Some(v) = vault::read(name)? {
             saved.insert(name.to_string(), v);
         }
     }
@@ -265,6 +276,11 @@ pub async fn update_install(app: AppHandle) -> Result<(), String> {
     let mut helper = cmd.spawn().map_err(|e| e.to_string())?;
     let body = serde_json::to_vec(&saved).map_err(|e| e.to_string())?;
     helper.stdin.take().ok_or("The helper did not start.")?.write_all(&body).map_err(|e| e.to_string())?;
+    // The helper waits a minute. An app that cannot close itself by then is closed from outside.
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(20));
+        pulse::end_now();
+    });
     app.exit(0);
     Ok(())
 }
@@ -309,6 +325,7 @@ pub fn cli() -> Option<i32> {
             println!("{}", built_as().unwrap_or("local"));
             Some(0)
         }
+        "--try-sign-ins" => Some(code(try_sign_ins())),
         "--adopt-sign-ins" => Some(code(read_saved().and_then(|s| adopt(&s)))),
         "--finish-update" if args.len() == 5 => Some(code(read_saved().and_then(|s| {
             let pid = args[2].parse().map_err(|_| "bad process id")?;
@@ -332,7 +349,7 @@ fn read_saved() -> Result<Saved, String> {
 /// deletes without reading.
 fn forget(name: &str) -> Result<(), String> {
     if !cfg!(target_os = "macos") {
-        return secret_delete(name.into());
+        return vault::erase(name);
     }
     let mut c = Command::new("/usr/bin/security")
         .args(["delete-generic-password", "-s", crate::KEYRING_SERVICE, "-a", name])
@@ -348,12 +365,22 @@ fn forget(name: &str) -> Result<(), String> {
 fn adopt(saved: &Saved) -> Result<(), String> {
     for (name, value) in saved {
         forget(name)?;
-        secret_set(name.clone(), value.clone())?;
-        if secret_get(name.clone())?.as_ref() != Some(value) {
+        vault::write(name, value)?;
+        if vault::stored(name)?.as_ref() != Some(value) {
             return Err(format!("{name} was not saved"));
         }
     }
     Ok(())
+}
+
+/// Can this program save and read a sign-in without a person? Nothing real is touched.
+fn try_sign_ins() -> Result<(), String> {
+    const TRY: &str = "noshtock.try";
+    forget(TRY)?;
+    vault::write(TRY, "ok")?;
+    let read = vault::stored(TRY)?;
+    forget(TRY)?;
+    if read.as_deref() == Some("ok") { Ok(()) } else { Err("not saved".into()) }
 }
 
 fn hand_over(bundle: &Path, saved: &Saved) -> Result<(), String> {
@@ -414,6 +441,9 @@ fn swap_back(bundle: &Path, work: &Path) -> Result<(), String> {
 fn finish(old: u32, bundle: &Path, work: &Path, saved: &Saved, patience: Duration) -> Result<(), String> {
     let plan: Outcome = take(&work.join("pending.json")).ok_or("no update is pending")?;
     if !until(Duration::from_secs(60), || !alive(old)) {
+        let _ = Command::new("/bin/kill").arg("-9").arg(old.to_string()).status();
+    }
+    if !until(Duration::from_secs(10), || !alive(old)) {
         let _ = fs::remove_file(work.join("pending.json"));
         return Err("the app did not quit".into());
     }

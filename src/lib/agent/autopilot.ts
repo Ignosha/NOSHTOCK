@@ -18,6 +18,7 @@ import { dailyReport } from "./report";
 import { trackBench } from "../records";
 import { paperBreakout, paperPass, paperTrades } from "./paperDesk";
 import { ideaPass, testIdeas } from "./ideaDesk";
+import { forecastPass } from "./forecaster";
 import { swingBought, swingRead } from "./swing";
 import { phoneAnswers, phoneOn, readAnswer, tellPhone } from "../phone";
 import { dayStart, lostTooMuch, moneyMoved, readWallet } from "../wallet";
@@ -1015,6 +1016,7 @@ function beat() {
     ensureSweep();
     void paperPass().then(() => ideaPass(Date.now(), paperTrades().filter((t) => t.kind === "idea" && t.closed == null))).catch(() => undefined);
     void testIdeas().then((x) => x && say("info", x), () => undefined); // Paper only; a missed reading is tried again in 5 minutes.
+    void forecastPass().then((x) => x && say("info", x), () => undefined);
   }
   if (now >= nextCycle && !busy) {
     nextCycle = now + Math.max(5, store.settings().cycleMinutes) * 60_000;

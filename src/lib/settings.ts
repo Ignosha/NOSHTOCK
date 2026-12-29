@@ -39,6 +39,10 @@ export interface Settings {
   phoneTopic: string;
   /** What Autopilot does with its own buys that the gate put on HOLD. */
   held: HeldLimits;
+  /** Forecast the open questions in Metaculus's bot contests with Claude. */
+  forecasts: boolean;
+  /** Send those forecasts with the person's own bot token. Off: practice only. */
+  forecastPost: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -66,6 +70,8 @@ export const DEFAULT_SETTINGS: Settings = {
   chatLink: true,
   phoneTopic: "",
   held: DEFAULT_HELD,
+  forecasts: true,
+  forecastPost: false,
 };
 
 const K = {
