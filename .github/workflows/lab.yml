@@ -1,7 +1,7 @@
 name: Kalshi lab
-on: { push: { branches: ["claude/kalshi-lab"] } }
+on: { workflow_dispatch: {}, push: { branches: ["claude/lab-meta"] } }
 permissions: { contents: read }
 jobs:
   look:
-    runs-on: ubuntu-24.04
-    steps: [{ uses: actions/checkout@v4 }, { run: python3 -u lab/pmus3.py }]
+    runs-on: { workflow_dispatch: {}, push: { branches: ["claude/lab-meta"] } }
+    steps: [{ uses: actions/checkout@v4 }, { run: python3 -u lab/meta.py }]
