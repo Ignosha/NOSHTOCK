@@ -7,6 +7,7 @@
  */
 import { z } from "zod";
 import { netFetch } from "../http";
+import { within } from "../within";
 import { opencodeModels, opencodeRun } from "../native";
 import type { Proposal } from "./analyst";
 
@@ -43,7 +44,7 @@ export function shareable(model: string, dossier: unknown): unknown {
 export async function localModels(): Promise<string[]> {
   let res: Response;
   try {
-    res = await netFetch(`${BASE}/tags`, { signal: AbortSignal.timeout(5_000) });
+    res = await netFetch(`${BASE}/tags`, { signal: within(5_000) });
   } catch {
     throw new Error("Ollama is not running. Open the Ollama app, then check again.");
   }
@@ -61,7 +62,7 @@ export async function localText(model: string, prompt: string, format?: unknown)
       method: "POST",
       headers: { "Content-Type": "application/json" },
       redirect: "error",
-      signal: AbortSignal.timeout(180_000),
+      signal: within(180_000),
       body: JSON.stringify({ model, prompt, stream: false, ...(format ? { format } : {}), options: { temperature: 0, num_ctx: 8192, num_predict: 1500 } }),
     });
   } catch {

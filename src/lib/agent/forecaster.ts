@@ -7,6 +7,7 @@
  * Posting: only with the bot token in the keychain and the switch turned on by the
  * person. The contest forbids a person in the loop, so no forecast can be edited.
  */
+import { within } from "../within";
 import { netFetch } from "../http";
 import { claudeCli, secrets } from "../native";
 import { store } from "../settings";
@@ -51,7 +52,7 @@ async function call(path: string, token: string | null, body?: unknown): Promise
     headers: { Accept: "application/json", ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...(token ? { Authorization: `Token ${token}` } : {}) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     redirect: "error",
-    signal: AbortSignal.timeout(30_000),
+    signal: within(30_000),
   });
   const said = await res.text();
   if (!res.ok) throw new Error(`Metaculus answered HTTP ${res.status}: ${said.slice(0, 160)}`);
