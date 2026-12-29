@@ -28,7 +28,7 @@ const APP_ID: &str = "app.noshtock.desk";
 const APP: &str = "NOSHTOCK.app";
 const MAX_BYTES: u64 = 400 * 1024 * 1024;
 /// Every sign-in the app saves. A test compares this list with the page's code.
-const SECRETS: [&str; 6] = ["robinhood.mcp.client", "robinhood.mcp.tokens", "anthropic.api_key", "kalshi.key_id", "kalshi.private_key", "noshtock.x.read"];
+const SECRETS: [&str; 7] = ["robinhood.mcp.client", "robinhood.mcp.tokens", "anthropic.api_key", "kalshi.key_id", "kalshi.private_key", "noshtock.x.read", "metaculus.token"];
 
 /// Set by the build that makes published versions. Missing in a local build, which never updates itself.
 fn built_as() -> Option<&'static str> {

@@ -8,6 +8,9 @@ import { DEFAULT_SETTINGS, store } from "../src/lib/settings";
 vi.mock("../src/lib/http", () => ({ netFetch: vi.fn() }));
 vi.mock("../src/lib/native", async (original) => ({ ...(await original<object>()), claudeCli: vi.fn(), secrets: { get: vi.fn(), set: vi.fn(), remove: vi.fn() } }));
 
+const memory = new Map<string, string>();
+vi.stubGlobal("localStorage", { getItem: (k: string) => memory.get(k) ?? null, setItem: (k: string, v: string) => memory.set(k, v), removeItem: (k: string) => memory.delete(k) });
+
 const NOW = Date.parse("2026-12-29T05:00:00Z");
 const post = (over: object = {}) => ({ id: 47386, question: { id: 47631, status: "open", type: "binary", title: "Will gas exceed 5.10?", scheduled_close_time: "2026-12-29T07:28:55Z", description: "b", resolution_criteria: "r", fine_print: "f", unit: "", options: null, scaling: {}, ...over } });
 const linear: Scale = { min: 0, max: 20, zero: null, openLow: false, openHigh: false, bins: 200 };
@@ -73,7 +76,7 @@ it("scores a settled forecast against knowing nothing", () => {
 
 const sent: { url: string; body: any; auth?: string }[] = [];
 beforeEach(() => {
-  localStorage.clear();
+  memory.clear();
   sent.length = 0;
   store.saveSettings({ ...DEFAULT_SETTINGS });
   vi.mocked(secrets.get).mockReset().mockResolvedValue(null);
