@@ -2,8 +2,7 @@
 //! Contracts have readable names, so a Kalshi contract's twin is looked up by name and
 //! then checked against the exchange's own terms before the two are ever compared.
 
-use super::{get_now, kalshi, num, parse_utc};
-use crate::record;
+use super::{date, get_now, kalshi, num, parse_utc};
 use serde_json::Value;
 
 const HOST: &str = "https://gateway.polymarket.us/v1";
@@ -33,7 +32,7 @@ pub fn twin(m: &kalshi::Market) -> Option<(Vec<String>, Terms)> {
             return None;
         }
         let strike = format!("{strike:.0}");
-        let day = record::date(m.close);
+        let day = date(m.close);
         let hour = m.close.rem_euclid(86_400) / 3600;
         let names = vec![format!("{slug}-above-hr-{day}-{hour:02}00z-{strike}"), format!("{slug}-above-day-{day}-{strike}"), format!("{slug}-above-wk-{day}-{strike}")];
         return Some((names, Terms::Coin { symbol, index, close: m.close, strike }));

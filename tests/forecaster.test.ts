@@ -10,6 +10,7 @@ vi.mock("../src/lib/native", async (original) => ({ ...(await original<object>()
 
 const memory = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => memory.get(k) ?? null, setItem: (k: string, v: string) => memory.set(k, v), removeItem: (k: string) => memory.delete(k) });
+vi.stubGlobal("window", { dispatchEvent: () => true });
 
 const NOW = Date.parse("2026-12-29T05:00:00Z");
 const post = (over: object = {}) => ({ id: 47386, question: { id: 47631, status: "open", type: "binary", title: "Will gas exceed 5.10?", scheduled_close_time: "2026-12-29T07:28:55Z", description: "b", resolution_criteria: "r", fine_print: "f", unit: "", options: null, scaling: {}, ...over } });

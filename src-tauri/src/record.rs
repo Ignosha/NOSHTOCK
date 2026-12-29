@@ -1,7 +1,7 @@
 //! A track record that someone else can check: every closed bet and futures
 //! trade, the numbers prop firms ask for, and the ledger's fingerprint.
 
-use crate::{db, engine::futures, feeds::now, ledger};
+use crate::{db, engine::futures, feeds::{date, now}, ledger};
 use serde::Serialize;
 use std::path::Path;
 
@@ -65,18 +65,6 @@ pub fn build(path: &Path, live: bool) -> Result<Record, String> {
         prev = r.hash.clone();
     }
     Ok(Record { live, summary: summarise(&list, now()), list, slippage_robinhood: db::slippage(&c, "robinhood"), slippage_kalshi: db::slippage(&c, "kalshi"), ledger_records: records.len(), ledger_head: prev, ledger_ok: ok, made: now() })
-}
-
-pub fn date(at: i64) -> String {
-    // Civil date from days since 1970.
-    let z = at.div_euclid(86_400) + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
-    format!("{}-{m:02}-{d:02}", yoe + era * 400 + i64::from(m <= 2))
 }
 
 /// A page that opens in any browser and prints cleanly.

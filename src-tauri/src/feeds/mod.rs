@@ -106,6 +106,19 @@ pub fn parse_utc(s: &str) -> Option<i64> {
     Some(days * 86_400 + hh * 3600 + mm * 60 + ss - offset)
 }
 
+/// Unix seconds to `2026-12-29`, by UTC.
+pub fn date(at: i64) -> String {
+    // Civil date from days since 1970.
+    let z = at.div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    format!("{}-{m:02}-{d:02}", yoe + era * 400 + i64::from(m <= 2))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
