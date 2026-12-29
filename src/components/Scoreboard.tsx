@@ -43,7 +43,7 @@ export default function Scoreboard() {
     </Section>
     {e?.pair_record && <Section title="Same bet, two exchanges" aside={<span className="faint">paper only</span>}>
       <p className="muted">When Yes at one exchange and No at the other cost less than the $1 one of them must pay, buying both locks in the difference. Compared live between Kalshi and Polymarket US. Orders count as filled only if the price is still there a second later.</p>
-      <div className="line"><span><strong>{e.pair_record.seen} gaps ordered</strong><br /><span className="faint">{e.pair_record.both} bought on both sides, {e.pair_record.one_side} left with one side and sold at a loss, {e.pair_record.gone} gone in time</span></span>
+      <div className="line"><span><strong>{e.pair_record.seen} gaps ordered</strong><br /><span className="faint">{e.pair_record.both} bought on both sides, {e.pair_record.one_side} left with one side and sold, {e.pair_record.gone} gone in time</span></span>
         <span className="num">{fmt.usd(e.pair_record.pnl)}<br /><span className="faint">{e.pair_record.settled} settled{e.pair_record.mismatched ? `, ${e.pair_record.mismatched} where the exchanges disagreed` : ""}</span></span></div>
       {e.pairs.map((p) => <div className="line" key={p.id}><span>{p.title}<br /><span className="faint">{p.yes_here ? "Yes" : "No"} at Kalshi {(p.here * 100).toFixed(0)}¢, {p.yes_here ? "No" : "Yes"} at Polymarket US {(p.there * 100).toFixed(0)}¢ · {p.note}</span></span><span className="num">{p.contracts}× · {p.state}{p.pnl == null ? "" : ` · ${fmt.usd(p.pnl)}`}</span></div>)}
     </Section>}

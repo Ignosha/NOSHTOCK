@@ -2,8 +2,9 @@
 //! the $1 that one of them must pay, buying both locks in the difference.
 //!
 //! On paper only, and counted the hard way: an order takes about a second to arrive, so
-//! each side fills only if its price is still there a second later. When just one side is,
-//! that side is sold again at once and the loss is counted. Each side is then settled by
+//! each side fills only if its price is still there a second later. When just one side is, the
+//! cheaper way out is taken a second after that: finish the pair at the new price, or sell.
+//! A price nobody can be found for counts as zero. Each side is then settled by
 //! its own exchange's result. Nothing in this file can send a real order.
 
 use super::{engine, ws_state::now_ms};
@@ -117,27 +118,32 @@ pub fn gap(here: &Top, there: &Top, multiplier: f64) -> Option<Gap> {
         .max_by(|a, b| a.keep.total_cmp(&b.keep))
 }
 
-/// What the order would have met a second later: (state, fees, result so far, note).
-pub fn fill(g: &Gap, here: &Top, there: &Top, multiplier: f64) -> (&'static str, f64, Option<f64>, String) {
+/// Which orders would have filled a second later: (Kalshi's, Polymarket's).
+pub fn filled(g: &Gap, here: &Top, there: &Top) -> (bool, bool) {
+    let still = |t: &Top, yes: bool, price: f64| cost(t, yes).is_some_and(|(p, size)| p <= price + 1e-9 && size >= f64::from(g.contracts));
+    (still(here, g.yes_here, g.here), still(there, !g.yes_here, g.there))
+}
+
+/// The cheaper way out when only one side filled: buy the missing side at its new price,
+/// or sell the one that was bought. Returns the gap as it ended up, or the loss from selling.
+pub fn way_out(g: &Gap, have_here: bool, here: &Top, there: &Top, multiplier: f64) -> Result<Gap, (f64, f64, f64)> {
     let n = f64::from(g.contracts);
-    let still = |t: &Top, yes: bool, price: f64| cost(t, yes).is_some_and(|(p, size)| p <= price + 1e-9 && size >= n);
-    let (a, b) = (still(here, g.yes_here, g.here), still(there, !g.yes_here, g.there));
-    // Selling a side again brings what the other side's buyers would pay.
-    let sold = |t: &Top, yes: bool| cost(t, !yes).map_or(0.0, |(p, _)| 1.0 - p);
-    match (a, b) {
-        (true, true) => ("both", g.fees, None, format!("locks in ${:.2}", g.keep)),
-        (false, false) => ("gone", 0.0, None, "both prices moved within a second".into()),
-        (true, false) => {
-            let out = sold(here, g.yes_here);
-            let fees = gate::taker_fee(g.here, g.contracts, multiplier) + gate::taker_fee(out, g.contracts, multiplier);
-            ("one side", fees, Some(n * (out - g.here) - fees), format!("only Kalshi's side was still there; sold again at {:.0}¢", out * 100.0))
-        }
-        (false, true) => {
-            let out = sold(there, !g.yes_here);
-            let fees = us::fee(g.there, g.contracts) + us::fee(out, g.contracts);
-            ("one side", fees, Some(n * (out - g.there) - fees), format!("only Polymarket's side was still there; sold again at {:.0}¢", out * 100.0))
+    let charge = |kalshi: bool, p: f64| if kalshi { gate::taker_fee(p, g.contracts, multiplier) } else { us::fee(p, g.contracts) };
+    let (mine, my_yes, paid) = if have_here { (here, g.yes_here, g.here) } else { (there, !g.yes_here, g.there) };
+    let (other, other_yes) = if have_here { (there, !g.yes_here) } else { (here, g.yes_here) };
+    // Selling brings what buyers of this side would pay, and nothing if there are too few.
+    let out = cost(mine, !my_yes).filter(|x| x.1 >= n).map_or(0.0, |(p, _)| 1.0 - p);
+    let fees = charge(have_here, paid) + if out > 0.0 { charge(have_here, out) } else { 0.0 };
+    let sold = n * (out - paid) - fees;
+    if let Some((p, _)) = cost(other, other_yes).filter(|x| x.1 >= n && x.0 < 1.0) {
+        let both = charge(have_here, paid) + charge(!have_here, p);
+        let keep = n * (1.0 - paid - p) - both;
+        if keep >= sold {
+            let (a, b) = if have_here { (paid, p) } else { (p, paid) };
+            return Ok(Gap { here: a, there: b, fees: both, keep, ..*g });
         }
     }
+    Err((out, fees, sold))
 }
 
 /// Each side is paid by its own exchange's result.
@@ -162,8 +168,28 @@ async fn attempt(db: &Path, m: &Market, twin: &str) -> Result<Option<Pair>, Stri
     let Some(g) = gap(&here, &there, multiplier) else { return Ok(None) };
     tokio::time::sleep(Duration::from_secs(1)).await;
     let (here, there) = read(m, twin).await?;
-    let (state, fees, pnl, note) = fill(&g, &here, &there, multiplier);
-    let p = Pair { id: format!("pair-{}", now_ms()), ticker: m.ticker.clone(), twin: twin.into(), title: m.title.clone(), yes_here: g.yes_here, here: g.here, there: g.there, contracts: g.contracts, fees, opened: now(), closes: m.close, state: state.into(), pnl, note };
+    let (mut g, mut state, mut pnl, mut note) = (g, "both", None, format!("locks in ${:.2}", g.keep));
+    match filled(&g, &here, &there) {
+        (true, true) => {}
+        (false, false) => (g.fees, state, note) = (0.0, "gone", "both prices moved within a second".into()),
+        (have_here, _) => {
+            // The way out is an order too, so it also meets the prices of a second later.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let (here, there) = read(m, twin).await.unwrap_or_default();
+            let kept = if have_here { "Kalshi" } else { "Polymarket" };
+            match way_out(&g, have_here, &here, &there, multiplier) {
+                Ok(late) => {
+                    note = format!("only {kept}'s side filled at first; the other cost more, which leaves ${:+.2}", late.keep);
+                    g = late;
+                }
+                Err((out, fees, lost)) => {
+                    (g.fees, state, pnl) = (fees, "one side", Some(lost));
+                    note = format!("only {kept}'s side filled; sold again at {:.0}¢", out * 100.0);
+                }
+            }
+        }
+    }
+    let p = Pair { id: format!("pair-{}", now_ms()), ticker: m.ticker.clone(), twin: twin.into(), title: m.title.clone(), yes_here: g.yes_here, here: g.here, there: g.there, contracts: g.contracts, fees: g.fees, opened: now(), closes: m.close, state: state.into(), pnl, note };
     put(db, &p)?;
     let (a, b) = if g.yes_here { ("YES", "NO") } else { ("NO", "YES") };
     engine().opp("Paper pair", m.title.clone(), format!("{a} at Kalshi {:.0}¢ + {b} at Polymarket US {:.0}¢", g.here * 100.0, g.there * 100.0), format!("{}: {}", p.state, p.note));
@@ -280,18 +306,25 @@ mod tests {
     }
 
     #[test]
-    fn a_side_left_alone_is_sold_at_a_loss() {
+    fn a_side_left_alone_takes_the_cheaper_way_out() {
         let (here, there) = (t(0.52, 0.54, 50.0), t(0.62, 0.64, 50.0));
         let g = gap(&here, &there, 1.0).unwrap();
-        assert_eq!(fill(&g, &here, &there, 1.0).0, "both");
-        let (state, _, pnl, _) = fill(&g, &here, &t(0.55, 0.57, 50.0), 1.0);
-        assert_eq!(state, "one side");
-        assert!(pnl.unwrap() < -10.0 * 0.02);
-        let (state, _, pnl, _) = fill(&g, &t(0.60, 0.62, 50.0), &there, 1.0);
-        assert_eq!(state, "one side");
-        assert!(pnl.unwrap() < -10.0 * 0.02);
-        assert_eq!(fill(&g, &t(0.60, 0.62, 50.0), &t(0.55, 0.57, 50.0), 1.0).0, "gone");
-        assert_eq!(fill(&g, &here, &t(0.62, 0.64, 2.0), 1.0).0, "one side");
+        assert_eq!(filled(&g, &here, &there), (true, true));
+        assert_eq!(filled(&g, &here, &t(0.55, 0.57, 50.0)), (true, false));
+        assert_eq!(filled(&g, &t(0.60, 0.62, 50.0), &there), (false, true));
+        assert_eq!(filled(&g, &here, &t(0.62, 0.64, 2.0)), (true, false));
+        // The other side rose from 38 to 45 cents: finishing the pair beats selling at 52.
+        let late = way_out(&g, true, &here, &t(0.55, 0.57, 50.0), 1.0).unwrap();
+        assert!((late.there - 0.45).abs() < 1e-9 && (late.here - 0.54).abs() < 1e-9);
+        assert!((late.keep - (10.0 * 0.01 - late.fees)).abs() < 1e-9);
+        // Buyers here vanished, as really happened: the other exchange still closes the pair.
+        let alone = way_out(&g, false, &t(0.55, 0.57, 50.0), &t(0.94, 0.95, 50.0), 1.0).unwrap();
+        assert!((alone.here - 0.57).abs() < 1e-9 && alone.keep > -0.5);
+        // With nobody selling the missing side, what was bought is sold for what it brings.
+        let (out, _, lost) = way_out(&g, true, &here, &Top::default(), 1.0).unwrap_err();
+        assert!((out - 0.52).abs() < 1e-9 && lost < -0.2);
+        let (out, _, lost) = way_out(&g, true, &Top::default(), &Top::default(), 1.0).unwrap_err();
+        assert!(out == 0.0 && lost < -5.4);
     }
 
     #[test]
