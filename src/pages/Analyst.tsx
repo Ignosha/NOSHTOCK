@@ -17,6 +17,7 @@ import { readAccount } from "../lib/desk";
 import { sweep } from "../lib/agent/sweep";
 import { blocks, unblock } from "../lib/agent/newsGuard";
 import { CORE_SYMBOL, marks } from "../lib/agent/sleeves";
+import { heldLimits, type HeldLimits, type HeldMode } from "../lib/agent/heldOrders";
 import { store, type Autonomy } from "../lib/settings";
 
 const MODE_COPY: Record<Autonomy, string> = {
@@ -119,6 +120,42 @@ function RunEverything({ s, save, saved }: { s: ReturnType<typeof store.settings
   );
 }
 
+const HELD_COPY: Record<HeldMode, string> = {
+  off: "A held buy waits until you approve or reject it.",
+  watch: "Nothing changes for your orders. The log shows what it would have sent or expired, so you can judge it first.",
+  on: "Each held buy is checked again every minute. It is sent only if every rule says GO and it is inside these limits. Otherwise it expires.",
+};
+
+/** Autopilot's own buys that the gate put on HOLD. Turning it on takes a second press. */
+function HeldOrders({ s, save }: { s: ReturnType<typeof store.settings>; save: (p: Partial<ReturnType<typeof store.settings>>) => void }) {
+  const [ask, setAsk] = useState(false);
+  const l = heldLimits(s.held);
+  const set = (p: Partial<HeldLimits>) => save({ held: heldLimits({ ...l, ...p }) });
+  return (
+    <section className="panel stack">
+      <h3>Buys on hold</h3>
+      <Seg value={l.mode} options={["off", "watch", "on"] as const} onChange={(v) => { if (v === "on" && l.mode !== "on") setAsk(true); else { setAsk(false); set({ mode: v }); } }} />
+      <p className="muted" style={{ margin: 0 }}>{HELD_COPY[l.mode]}</p>
+      {ask && (
+        <div className="note stack">
+          <div>Held buys that clear every rule will be sent without asking you, on the <b>{s.venue === "paper" ? "paper venue" : "Robinhood account with real money"}</b>. Orders can lose money.</div>
+          <div className="row">
+            <button className="btn danger" onClick={() => { set({ mode: "on" }); setAsk(false); }}>Turn on</button>
+            <button className="btn ghost" onClick={() => setAsk(false)}>Cancel</button>
+          </div>
+        </div>
+      )}
+      <div className="row">
+        <span className="label">Most per order $</span>
+        <input className="input num" style={{ width: 70 }} type="number" min={1} step={0.5} value={l.maxDollars} onChange={(e) => set({ maxDollars: Number(e.target.value) })} />
+        <span className="label">Stop when down today $</span>
+        <input className="input num" style={{ width: 70 }} type="number" min={0.5} step={0.5} value={l.maxDayLoss} onChange={(e) => set({ maxDayLoss: Number(e.target.value) })} />
+      </div>
+      <span className="faint">Also: at most {fmt.pct(l.maxPct, 0, false)} of the account, volatility up to {fmt.pct(l.maxVol, 0, false)}, price within {fmt.pct(l.maxDrift, 1, false)} of when it was held, and {l.maxMinutes} minutes old at most. Sells, options and trades suggested in a chat always wait for you.</span>
+    </section>
+  );
+}
+
 export default function Analyst({ go }: { go: Nav }) {
   const sub = useCallback((f: () => void) => autopilot.onChange(f) as () => void, []);
   useTick(sub);
@@ -150,6 +187,7 @@ export default function Analyst({ go }: { go: Nav }) {
 
       <RunEverything s={s} save={save} saved={() => setS(store.settings())} />
       <WillItTrade s={s} />
+      <HeldOrders s={s} save={save} />
 
       <section className="panel stack">
         <h3>Growth plan</h3>

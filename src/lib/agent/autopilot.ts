@@ -11,7 +11,8 @@
  *   5. Act by autonomy mode:
  *        observe   → record only
  *        propose   → queue for a person to approve
- *        autopilot → send GO orders; HOLD and NO-GO are never sent
+ *        autopilot → send GO orders; HOLD and NO-GO are never sent. A held buy
+ *                    may be judged again and sent if it turns GO (heldOrders.ts)
  */
 import { dailyReport } from "./report";
 import { trackBench } from "../records";
@@ -37,6 +38,7 @@ import { TREND_COIN, spyShare, trendBuys, trendSells, trendWords } from "../quan
 import { fitQuantity, largestOrder, MIN_FRACTIONAL_ORDER_USD } from "../quant/fit";
 import { blocks, checkNews } from "./newsGuard";
 import { insidersFirst } from "./insiders";
+import { expired, heldLimits, recheckable, whyNot } from "./heldOrders";
 import { inBuyWindow, regime } from "./marketState";
 import { CRYPTO_FEE, engineStatus, onEngine, runEvents, syncEngine } from "../events";
 import { robinhood } from "../broker/robinhood";
@@ -45,7 +47,7 @@ import { computeSignal, sizePosition } from "../quant/signals";
 import { nativeLedger, notify } from "../native";
 import { paper } from "../broker/paper";
 import { store } from "../settings";
-import type { OrderIntent } from "../gate/gate";
+import { notionalOf, type OrderIntent } from "../gate/gate";
 import { orderCap, type Policy } from "../gate/policy";
 
 export interface QueueItem {
@@ -749,6 +751,81 @@ async function phonePass(): Promise<void> {
   }
 }
 
+let nextHeld = 0;
+const watched = new Map<string, string>();
+/** Judge the app's own held buys again. Sends one only if it is GO now and inside the owner's limits; otherwise it expires. */
+export async function heldPass(now = Date.now()): Promise<void> {
+  const limits = () => heldLimits(store.settings().held);
+  const allowed = () => limits().mode !== "off" && store.settings().autonomy === "autopilot" && !store.killSwitch() && !closing && !testing;
+  if (busy || !allowed()) return;
+  const due = queue.filter((q) => q.status === "pending" && recheckable(q.prepared.decision.intent, !!q.chat) && !approving.has(q.id));
+  if (!due.length) return;
+  busy = true;
+  try {
+    for (const item of due) {
+      const l = limits();
+      if (!allowed()) return;
+      if (item.status !== "pending" || approving.has(item.id)) continue;
+      const first = item.prepared.decision.intent;
+      const name = `BUY ${first.symbol}`;
+      const watch = (text: string) => {
+        if (watched.get(item.id) === text) return;
+        watched.set(item.id, text);
+        say("info", `Watch only · ${name}: ${text}`);
+      };
+      const drop = async (why: string) => {
+        if (l.mode === "watch") return watch(`would expire. ${why}`);
+        item.status = "rejected";
+        item.note = why;
+        say("info", `${name}: ${why}`);
+        await nativeLedger.append({ kind: "held-expired", receipt: item.prepared.decision.receipt, symbol: first.symbol, why });
+      };
+      if (item.prepared.scope !== store.accountScope(store.settings())) { await drop("Account or venue changed."); continue; }
+      if (expired(item.createdAt, l, now)) { await drop(`Expired: still on hold after ${l.maxMinutes} minutes.`); continue; }
+      const blocked = ownerBlocks(first);
+      if (blocked) { await drop(blocked); continue; }
+      if (justSent("buy", first.symbol)) { await drop("The same buy was sent moments ago."); continue; }
+      approving.add(item.id); // a person pressing Approve now cannot send it twice
+      try {
+        const fresh = await prepare({ ...first, createdAt: Date.now() });
+        const d = fresh.decision;
+        const num = (x: unknown) => (typeof x === "number" ? x : null);
+        const why = whyNot({
+          verdict: d.verdict,
+          failing: d.rules.filter((x) => x.result === "HOLD" || x.result === "NO-GO").map((x) => x.label),
+          notional: notionalOf(d.intent),
+          firstPrice: first.estPrice,
+          price: num((d.inputs.quote as { price?: number } | null)?.price),
+          equity: num(d.inputs.equity),
+          dayStartEquity: num(d.inputs.dayStartEquity),
+          vol: fresh.signal?.vol20 ?? null,
+        }, l);
+        // Anything may have changed while the prices were read.
+        if (item.status !== "pending" || !allowed() || limits().mode !== l.mode || ownerBlocks(first)) continue;
+        if (why.length) {
+          if (l.mode === "watch") watch(`would keep waiting. ${why.join("; ")}`);
+          else item.note = `On hold, checked again: ${why.join("; ")}`;
+          continue;
+        }
+        if (l.mode === "watch") { watch(`would send $${notionalOf(d.intent).toFixed(2)}.`); continue; }
+        item.prepared = fresh;
+        const r = await execute(fresh, { override: false, by: "autopilot", stop: item.stop, target: item.target });
+        item.status = r.ok ? "sent" : "failed";
+        item.note = r.message;
+        if (r.ok) recent.set(`buy|${first.symbol}`, Date.now());
+        say(r.ok ? "info" : "warn", `${name}: hold cleared, every rule passed · ${r.message}`);
+      } finally {
+        approving.delete(item.id);
+      }
+    }
+  } catch (e) {
+    say("warn", `Held orders: ${reason(e)}`);
+  } finally {
+    busy = false;
+    emit();
+  }
+}
+
 async function guardPass(): Promise<void> {
   if (store.killSwitch() || exiting || testing) return;
   if (busy) {
@@ -948,6 +1025,9 @@ function beat() {
   } else if (now >= nextGuard) {
     nextGuard = now + 5 * 60_000;
     void guardPass();
+  } else if (now >= nextHeld) {
+    nextHeld = now + 60_000;
+    void heldPass(now);
   }
 }
 

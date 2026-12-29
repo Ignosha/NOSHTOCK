@@ -75,6 +75,10 @@ it("runs Robinhood strategies on paper beside the real account", async () => {
   paperBreakout("SOL-USD", 10, now);
   paperBreakout("SOL-USD", 10, now);
   expect(paperRecord("breakout")).toMatchObject({ open: 1, closed: 0 });
+  expect(paperRecord("runner")).toMatchObject({ open: 1, closed: 0 });
+  const run = paperTrades().find((t) => t.kind === "runner")!;
+  // A 40% gain closes the quick trade and not the one left to run; doubling, or falling 15%, closes that too.
+  expect([step({ ...run, kind: "breakout" }, 14.3, 1, now).closed, step(run, 14.3, 1, now).closed, step(run, 20.6, 1, now).closed, step(run, 8.6, 1, now).closed]).toEqual([now, null, now, now]);
   price = 8;
   await paperPass(now, quote, { small: () => ["AAA"] }); // all stopped, and not bought straight back
   expect(paperRecord("small")).toMatchObject({ open: 0, closed: 2, won: 0, proven: false });

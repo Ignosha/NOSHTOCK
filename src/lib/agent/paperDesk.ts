@@ -9,13 +9,15 @@ import { getQuote, sessionOpen } from "../market/yahoo";
 import type { Quote } from "../market/types";
 import { sweep } from "./sweep";
 
-export type PaperKind = "small" | "ranked" | "breakout" | "dip3x" | "dipspy" | "idea";
+export type PaperKind = "small" | "ranked" | "breakout" | "runner" | "dip3x" | "dipspy" | "idea";
 interface Plan { name: string; most: number; slip: number; stop: number; target: number; days: number }
 export const PLANS: Record<PaperKind, Plan> = {
   small: { name: "Small companies", most: 10, slip: 0.005, stop: -0.15, target: 0.3, days: 14 },
   ranked: { name: "Top-ranked stocks", most: 10, slip: 0.001, stop: -0.08, target: 0.16, days: 14 },
   // Robinhood's crypto costs about 1% each way.
   breakout: { name: "Coin breakouts", most: 5, slip: 0.0095, stop: -0.05, target: 0.1, days: 3 },
+  // The same signals, given room for the rare coin that takes off.
+  runner: { name: "Coins left to run", most: 8, slip: 0.0095, stop: -0.15, target: 1, days: 21 },
   // Twins of the short-term plan. Their own signal closes them, so these limits are far away.
   dip3x: { name: "Nasdaq dips, three-times fund", most: 1, slip: 0.0004, stop: -0.9, target: 9, days: 60 },
   idea: { name: "Idea tester's picks", most: 5, slip: 0.0004, stop: -0.9, target: 9, days: 60 },
@@ -78,10 +80,12 @@ function enter(rows: PaperTrade[], kind: PaperKind, symbol: string, price: numbe
   return true;
 }
 
-/** A coin breaking out, bought on paper at the price that set it off. */
+/** A coin breaking out, bought on paper at the price that set it off: once for a quick gain, once to let it run. */
 export function paperBreakout(symbol: string, price: number, now = Date.now()): void {
   const rows = paperTrades();
-  if (price > 0 && enter(rows, "breakout", symbol, price, 1, now)) save(rows);
+  if (!(price > 0)) return;
+  const added = (["breakout", "runner"] as const).filter((k) => enter(rows, k, symbol, price, 1, now));
+  if (added.length) save(rows);
 }
 
 /** Follows a signal instead of a stop and a target. Bought today is not sold today. */
