@@ -67,7 +67,7 @@ pub fn build(path: &Path, live: bool) -> Result<Record, String> {
     Ok(Record { live, summary: summarise(&list, now()), list, slippage_robinhood: db::slippage(&c, "robinhood"), slippage_kalshi: db::slippage(&c, "kalshi"), ledger_records: records.len(), ledger_head: prev, ledger_ok: ok, made: now() })
 }
 
-fn date(at: i64) -> String {
+pub fn date(at: i64) -> String {
     // Civil date from days since 1970.
     let z = at.div_euclid(86_400) + 719_468;
     let era = z.div_euclid(146_097);

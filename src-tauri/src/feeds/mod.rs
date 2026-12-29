@@ -5,6 +5,7 @@ pub mod catalysts;
 pub mod crypto;
 pub mod kalshi;
 pub mod polymarket;
+pub mod polymarket_us;
 pub mod shock_watcher;
 
 use crate::db;

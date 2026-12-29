@@ -115,13 +115,28 @@ pub async fn book(db_path: &Path, ticker: &str) -> Result<[Vec<(f64, f64)>; 2], 
     if !valid(ticker) {
         return Err("Invalid contract".into());
     }
-    let v = get(db_path, &format!("{HOST}{ROOT}/markets/{ticker}/orderbook"), 0).await?;
+    Ok(read_book(&get(db_path, &format!("{HOST}{ROOT}/markets/{ticker}/orderbook"), 0).await?))
+}
+fn read_book(v: &Value) -> [Vec<(f64, f64)>; 2] {
     let side = |k: &str| {
         let mut xs: Vec<(f64, f64)> = v["orderbook_fp"][k].as_array().into_iter().flatten().filter_map(|x| Some((num(&x[0])?, num(&x[1])?))).collect();
         xs.sort_by(|a, b| b.0.total_cmp(&a.0));
         xs
     };
-    Ok([side("yes_dollars"), side("no_dollars")])
+    [side("yes_dollars"), side("no_dollars")]
+}
+
+/// The same, ahead of the queue, for a price that is needed this second.
+pub async fn book_now(ticker: &str) -> Result<[Vec<(f64, f64)>; 2], String> {
+    if !valid(ticker) {
+        return Err("Invalid contract".into());
+    }
+    Ok(read_book(&super::get_now(&format!("{HOST}{ROOT}/markets/{ticker}/orderbook")).await?))
+}
+/// One page of markets, ahead of the queue.
+pub async fn page_now(query: &str) -> Result<Vec<Market>, String> {
+    let v = super::get_now(&format!("{HOST}{ROOT}/markets?{query}")).await?;
+    Ok(v["markets"].as_array().ok_or("no market list")?.iter().filter_map(read_market).collect())
 }
 
 #[derive(Clone, Debug)]

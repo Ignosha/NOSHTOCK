@@ -55,6 +55,9 @@ export const trackRecord = async (live: boolean) => (need(), invoke<TrackRecord>
 export const saveTrackRecord = async (live: boolean) => (need(), invoke<string>("track_record_save", { live }));
 export const futuresOpen = (ticker: string, long: boolean, dollars: number, live: boolean) => (need(), invoke<string>("futures_open", { ticker, long, dollars, live }));
 export const futuresClose = (id: string) => (need(), invoke<string>("futures_close", { id }));
+/** The same bet bought on both sides, at Kalshi and at Polymarket US. Paper only. */
+export interface Pair { id: string; ticker: string; twin: string; title: string; yes_here: boolean; here: number; there: number; contracts: number; fees: number; opened: number; closes: number; state: "both" | "one side" | "gone" | "settled"; pnl: number | null; note: string }
+export interface PairRecord { seen: number; both: number; one_side: number; gone: number; settled: number; mismatched: number; pnl: number }
 export interface EngineStatus {
   running: boolean; live: boolean; halted: string | null;
   feeds: { name: string; age_ms: number | null; latency_ms: number | null; note: string; primary: boolean }[];
@@ -62,6 +65,7 @@ export interface EngineStatus {
   prices: Record<string, number>;
   slippage_robinhood: number | null; slippage_kalshi: number | null; speed_robinhood: number | null; speed_kalshi: number | null; brier: number | null; trust: number; resolved: number;
   perps: Perp[]; futures: FuturesPosition[]; futures_paper: number;
+  pairs: Pair[]; pair_record: PairRecord;
   notes: Record<string, string>; opportunities: Opportunity[]; farms: Farm[]; shocks: string[];
 }
 export async function engineStatus(): Promise<EngineStatus> {

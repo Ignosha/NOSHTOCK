@@ -4,6 +4,7 @@
 
 pub mod arb_scanner;
 pub mod crypto_breakout;
+pub mod cross;
 pub mod crypto_lag_sniper;
 pub mod futures;
 pub mod hot_path;
@@ -369,6 +370,7 @@ pub fn start(db: PathBuf) -> Result<(), String> {
     host::spawn(crypto_lag_sniper::run(db.clone()));
     host::spawn(trials::run(db.clone()));
     host::spawn(trials::news(db.clone()));
+    host::spawn(cross::run(db.clone()));
     host::spawn(hot_path::run(db.clone()));
     host::spawn(futures::run(db.clone()));
     host::spawn(crypto_breakout::run(db));
@@ -456,6 +458,8 @@ pub struct Status {
     perps: Vec<futures::Perp>,
     futures: Vec<futures::Position>,
     futures_paper: f64,
+    pairs: Vec<cross::Pair>,
+    pair_record: cross::Record,
 }
 
 pub fn status(path: &Path) -> Result<Status, String> {
@@ -464,6 +468,9 @@ pub fn status(path: &Path) -> Result<Status, String> {
     let mut futures = futures::all(&conn)?;
     let futures_paper = futures::paper_cash(&futures);
     futures.truncate(30);
+    let mut pairs = cross::all(&conn)?;
+    let pair_record = cross::summary(&pairs);
+    pairs.truncate(12);
     let has_keys = engine().keys().is_some();
     let halted = halt_reason(has_keys);
     let at = now_ms();
@@ -507,6 +514,8 @@ pub fn status(path: &Path) -> Result<Status, String> {
         perps: read(&engine().perps).clone(),
         futures,
         futures_paper,
+        pairs,
+        pair_record,
     })
 }
 

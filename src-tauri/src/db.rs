@@ -12,6 +12,7 @@ pub fn open(path: &Path) -> Result<Connection, String> {
     db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;").map_err(|e| e.to_string())?;
     migrate(&db)?;
     crate::engine::futures::migrate(&db)?;
+    crate::engine::cross::migrate(&db)?;
     Ok(db)
 }
 
